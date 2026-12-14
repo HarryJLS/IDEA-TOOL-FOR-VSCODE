@@ -80,5 +80,16 @@ dist/                        tsc + esbuild 生成产物，不要编辑
   3. `npm run package` 生成 VSIX 并上传 artifact；
   4. 创建 GitHub Release 并上传 VSIX；
   5. 通过 Marketplace Trusted Publishing 执行 `vsce publish --oidc --packagePath` 发布到 VS Code Marketplace（发布者 `Moxiao`）。
-- Trusted Publishing 策略位于 Marketplace 发布者的 Trusted Publishing 页：Repository owner `HarryJLS`、Repository `IDEA-TOOL-FOR-VSCODE`、Workflow `release.yml`（Environment 留空）；工作流需要 `permissions: id-token: write`，不需要 `VSCE_PAT` Secret。`workflow_dispatch` 可用当前 `package.json` 版本手动重发（同名版本 Marketplace 已存在时会失败，需先提升版本）。
 - 修改用户可见功能时同步更新 `README.md` 与 `CHANGELOG.md`；截图放入 `media/screenshots/` 并在 README 引用。
+
+### 发布注意点
+
+- **不要配置 `VSCE_PAT` 或其他发布 Secret**：本仓库使用 Marketplace Trusted Publishing（GitHub OIDC）。GitHub 仓库里已有的无关 Secret（如测试用的 `TEST`）不参与发布且应删除；历史上传过的 token 应视为泄露并立即撤销。不要把 PAT、token 或 secret 值写进代码、文档、issue 或聊天记录。
+- **Trusted Publishing 策略**：位于 Marketplace 发布者页 Trusted Publishing：Provider `GitHub Actions`、Repository owner `HarryJLS`、Repository `IDEA-TOOL-FOR-VSCODE`、Workflow `release.yml`、Environment 留空。若修改工作流文件名、仓库名或新增 Environment，必须同步更新策略，否则 OIDC 换取凭证失败。私有仓库首次 token 交换需在策略创建后 48 小时内完成。
+- **工作流权限**：发布 job 必须保留 `permissions: id-token: write`（OIDC）以及 `contents: write`（创建 GitHub Release）；发布步骤使用 `npx vsce publish --oidc --packagePath <vsix>`，不要改回 `--pat "$VSCE_PAT"`。
+- **发布者 ID 大小写一致**：`package.json` 的 `publisher` 必须与 Marketplace 发布者标识一致（当前为 `Moxiao`，扩展 ID 为 `Moxiao.idea-tool-for-vscode`）；`test/host.cjs` 中的扩展 ID 和 `README.md` 同步维护。改变 `publisher` 会改变扩展 ID，需要重新打包并重新发布。
+- **触发方式**：工作流只监听 `v*` 标签推送和 `workflow_dispatch`；普通 push 到 `main` 不会触发工作流，也不会发布。标签版本必须与 `package.json` 一致。标准流程：`npm version patch --no-git-tag-version` → 更新 `CHANGELOG.md` → `git commit` → `git tag vX.Y.Z` → `git push origin main --follow-tags`。
+- **版本冲突**：Marketplace 不接受同一版本重复发布；失败修复后重跑前需检查该版本是否已成功上传，已成功则先提升 `package.json` 版本再打新标签。`workflow_dispatch` 使用当前版本发布，同样受此限制（同名版本已存在会失败）。
+- **README 图片**：打包时 `vsce` 会把 `README.md` 的相对图片链接改写为 GitHub `raw/HEAD` 地址；`media/screenshots/` 通过 `.vscodeignore` 不进入 VSIX，但必须提交并推送到 `main`，否则 Marketplace 页面图片会 404。Marketplace 页面更新可能有几分钟延迟。
+- **发布验证**：标签推送后在 Actions 运行日志确认出现 `Published Moxiao.idea-tool-for-vscode vX.Y.Z.`，并检查 `https://marketplace.visualstudio.com/items?itemName=Moxiao.idea-tool-for-vscode`。
+- **本地命令**：`npm run check`、`npm test`、`npm run test:host`、`npm run package`；本地 `vsce package` 触发 `vscode:prepublish` 自动编译。修改工作流或发布配置后至少执行 `npm run check` 与 `npm run package`，并确认 VSIX manifest 中 `Publisher="Moxiao"`。
