@@ -1,0 +1,119 @@
+# IDEA-tool-for-vscode
+
+<p align="center"><img src="media/icon.png" alt="IDEA-tool-for-vscode" width="128"></p>
+
+在 VS Code 中提供 IntelliJ IDEA 风格的**运行 / 调试 / 构建**体验，并集成 JetBrains 风格的 **Git Log 提交图谱、Git Blame 与 Commit 工具窗口**。整合自 `vscode-starttool` 与 `vscode-gittool`，使用标准 VS Code 扩展 API 实现，支持多根工作区，仅在受信任的工作区运行。
+
+- 发布者：`Moxiao`（VS Code Marketplace）
+- 扩展 ID：`Moxiao.idea-tool-for-vscode`
+- 图标：沿用 IDEA Start Tool 扳手图标
+
+## 功能概览
+
+### IDEA 风格启动与调试
+
+- **常驻启动工具栏**：资源管理器 **IDEA 启动** 视图显示当前配置名称、绿色运行 / 调试按钮、重新运行状态与红色停止按钮；编辑器右上角、状态栏同时提供快捷操作入口。
+- **入口自动识别**：自动发现 Java / Spring Boot、Go、Rust、Python（Django / FastAPI / Flask）、TypeScript、Vue、React 和 Node.js 项目启动入口，在代码行上方提供 **运行 / 调试 / 编辑配置…** CodeLens，右键行号也可启动。
+- **多语言支持**：Java、Go、Rust、Python、TypeScript、Vue、React/Node 的启动参数、工作目录、环境变量、`.env` 多文件合并与多实例开关。
+- **工具链选择**：自动扫描系统、JetBrains SDK 目录、nvm / fnm / Volta / SDKMAN / rustup / pyenv / asdf / mise、项目虚拟环境与自定义路径，每个配置可独立选择 Java、Go、Rust、Python、Node.js 版本。
+- **`.idea` 兼容**：双向读写 `.run/*.run.xml`、`.idea/runConfigurations/*.xml`、`.idea/workspace.xml`，与 IntelliJ IDEA / GoLand / PyCharm / RustRover / WebStorm 配置互通。
+
+### 配置管理
+
+![IDEA 运行配置面板](media/screenshots/run-config.jpg)
+
+- 点击配置工具栏或执行 **IDEA: 编辑启动配置** 打开双栏配置页面：左侧配置树，右侧按配置类型动态展示表单、环境变量表格、`.env` 文件、多实例与高级调试 JSON。
+- 支持新建、复制、删除配置；切换配置或运行前自动保存修改；同一入口可保存多个环境变体（如开发 / 测试）。
+
+### 构建与依赖窗口
+
+![IDEA 构建与依赖窗口及入口 CodeLens](media/screenshots/build.jpg)
+
+- 活动栏 **IDEA 构建** 视图复刻 IDEA 构建窗口，按项目类型展示专属操作：
+  - **Maven / Gradle**：生命周期任务、插件、依赖树、wrapper 识别、`-DskipTests` / `-x test` 切换。
+  - **Go / Rust / Node / Python**：对应语言的编译、测试、依赖同步、脚本与依赖分组。
+- 支持编译项目、同步依赖、执行自定义构建命令、停止构建任务；编辑器右上角与状态栏提供绿锤子编译快捷按钮。
+
+### IDEA 调试台
+
+- 复用 VS Code 原生 DAP 调试器，在底部提供 **IDEA 调试台**：
+  - 调试工具栏：重新调试、停止、继续、暂停、单步跳过 / 进入 / 跳出、断点查看、静音断点。
+  - **线程和变量**：可拖动分栏，线程切换 + 调用栈跳转、表达式求值 / 监视、作用域变量树（按类型着色、懒加载、复制 / 加入监视）。
+  - **控制台**：过滤、自动换行、清空、堆栈 `file:line` 跳转、交互式 REPL 表达式求值。
+- 底部 **IDEA 调试** 面板同时提供 **IDEA 线程和变量** 原生视图。
+
+### Git Log、Blame 与 Commit
+
+![Git Log 与 Commit 工具窗口](media/screenshots/git-log-commit.jpg)
+
+- **Git Log 三栏视图**：左侧分支树（HEAD / Local / Remote 与 ahead/behind）、中间提交列表 + 自研 lane 布局提交图谱、右侧文件变更树；点击文件使用 VS Code 原生 diff 对比，支持跨文件连续导航。
+- **低资源设计**：Webview 单例、`retainContextWhenHidden: false`、虚拟滚动、纯 `git` CLI 子进程、`--max-count` 分页、命令串行队列、`.git` watcher 防抖、不可见时不刷新。
+- **Git Blame**：在代码区或行号右键开启/关闭，行首显示日期与作者并按日期着色；点击注释或悬浮链接联动下方 Git Log 高亮提交与文件，未保存修改显示为「尚未提交」。
+- **Commit 工具窗口**：活动栏 **Git Commit** 视图复刻 IDEA Commit 面板：勾选文件变更、提交消息历史、Amend、Commit and Push、回滚、Stash、按目录分组、双击打开 diff 或源文件。
+- 分支操作、fetch / pull / push（写操作前确认）、refs 变化自动刷新、持久化提交草稿。
+
+## 快捷键
+
+| 操作 | macOS | Windows / Linux |
+| --- | --- | --- |
+| 编译项目 | `⌘F9` | `Ctrl+F9` |
+| 运行所选配置 | `⌘⌥R` | `Ctrl+Alt+R` |
+| 调试所选配置 | `⌘⌥F9` | `Ctrl+Alt+D` |
+| 停止 / 终止进程 | `⌘F2` | `Ctrl+F2` |
+| 上一个 / 下一个更改（diff 内） | `⇧F7` / `F7`、`⇧⌥F5` / `⌥F5` | 同左 |
+
+## 配置项
+
+| 配置 | 默认 | 说明 |
+| --- | --- | --- |
+| `starttool.autoDiscover` | `true` | 自动识别项目启动入口 |
+| `starttool.gutterIcons` | `true` | 显示入口 CodeLens |
+| `starttool.toolchainPaths` | `{}` | 全局自定义工具链路径 |
+| `gitJetLog.pageSize` | `200` | Git Log 每次加载提交数 |
+| `gitJetLog.autoRefresh` | `true` | refs 变化自动刷新（面板可见时） |
+| `gitJetLog.openInBelowGroup` | `true` | 在下方编辑器组打开 Git Log |
+| `gitJetLog.commitDoubleClickAction` | `diff` | Commit 视图双击文件动作 |
+| `gitJetLog.reuseDiffTab` | `true` | 自动关闭之前打开的 diff 标签页 |
+
+## 安装
+
+### 从 VSIX 安装
+
+1. 在 GitHub Actions 的 `Release & Publish` 运行页下载 `.vsix` 产物，或在 GitHub Releases 下载对应版本的 `.vsix`。
+2. VS Code 扩展页面 `…` → **从 VSIX 安装…**。
+
+### 从 Marketplace 安装
+
+在 VS Code 扩展市场搜索 **IDEA-tool-for-vscode**，或访问 [Marketplace 管理页](https://marketplace.visualstudio.com/manage/publishers/Moxiao)。
+
+## 自动发布（GitHub Actions + Marketplace）
+
+推送 `v*` 标签后，`.github/workflows/release.yml` 会自动执行类型检查、测试、打包 VSIX、创建 GitHub Release，并发布到 VS Code Marketplace：
+
+```bash
+npm version patch --no-git-tag-version   # 同步 package.json 与 package-lock.json 版本
+git commit -am "chore: release v1.0.1"
+git tag v1.0.1
+git push origin main --follow-tags
+```
+
+流水线使用 **Marketplace Trusted Publishing（GitHub OIDC）** 发布，无需配置 `VSCE_PAT` 或其他 Secret。前置条件：
+
+1. Marketplace 发布者页 **Trusted Publishing** 已创建并激活策略：Repository owner `HarryJLS`、Repository `IDEA-TOOL-FOR-VSCODE`、Workflow `release.yml`、Environment 留空。
+2. `package.json` 的 `publisher` 与发布者 ID 一致（当前为 `Moxiao`）。
+3. 工作流已包含 `permissions: id-token: write`（本仓库 `.github/workflows/release.yml` 已配置）。
+
+也可以在 Actions 页面手动触发 `Release & Publish`（`workflow_dispatch`），使用当前 `package.json` 版本号重新发布。
+
+## 开发与验证
+
+```bash
+npm ci
+npm run check      # TypeScript 类型检查
+npm run compile    # tsc 编译扩展 + esbuild 打包 Git Webview
+npm test           # 启动/构建/Git 单元测试（tsx + node:test）
+npm run test:host  # 扩展开发宿主冒烟测试
+npm run package    # 生成 .vsix
+```
+
+目录结构与贡献约定见 [AGENTS.md](AGENTS.md)。

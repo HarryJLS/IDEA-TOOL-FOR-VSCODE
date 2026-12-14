@@ -1,0 +1,191 @@
+const vscode = require("vscode");
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const assert = require("node:assert/strict");
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(fn, message, timeout = 20000) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    if (await fn()) return;
+    await delay(100);
+  }
+  throw new Error(message);
+}
+exports.run = async function () {
+  const root = vscode.workspace.workspaceFolders[0].uri.fsPath;
+  const extension = vscode.extensions.getExtension(
+    "Moxiao.idea-tool-for-vscode",
+  );
+  assert(extension);
+  await extension.activate();
+  const { scanToolchains } = require(path.join(__dirname, "../dist/toolchains"));
+  const installed = await scanToolchains();
+  const nodeRuntime = installed.find(item => item.kind === "node" && !item.error);
+  assert(nodeRuntime, "system scan must find an installed Node runtime");
+  const commands = await vscode.commands.getCommands(true);
+  assert(commands.includes("starttool.open"));
+  assert(commands.includes("starttool.runEntry"));
+  assert(commands.includes("starttool.configAction"));
+  await fs.access(path.join(root, ".idea/runConfigurations"));
+  const doc = await vscode.workspace.openTextDocument(
+    path.join(root, "server.js"),
+  );
+  await vscode.window.showTextDocument(doc);
+  const lenses = await vscode.commands.executeCommand(
+    "vscode.executeCodeLensProvider",
+    doc.uri,
+  );
+  assert(
+    lenses.some((l) => l.command?.command === "starttool.runEntry"),
+    "entry CodeLens must be registered",
+  );
+  assert(lenses.some((l) => l.command?.command === "starttool.editEntry"), "entry must expose an edit configuration action");
+  await fs.writeFile(path.join(root, ".env"), "TOKEN=from-file\nFILE_ONLY=loaded\n");
+  const config = {
+    id: "",
+    root,
+    kind: "node",
+    name: "Smoke Web",
+    cwd: ".",
+    entry: "server.js",
+    args: '"hello world"',
+    vmArgs: "--stack-trace-limit=42",
+    toolchainPath: nodeRuntime.path,
+    envFiles: [".env"],
+    env: { TOKEN: "from-config" },
+  };
+  await vscode.commands.executeCommand(
+    "starttool.runEntry",
+    { file: doc.uri.fsPath, line: 3, config },
+    false,
+  );
+  await until(async () => {
+    try {
+      return (
+        JSON.parse(
+          await fs.readFile(path.join(root, "run-result.json"), "utf8"),
+        ).token === "from-config"
+      );
+    } catch {
+      return false;
+    }
+  }, "native task did not run");
+  const result = JSON.parse(
+    await fs.readFile(path.join(root, "run-result.json"), "utf8"),
+  );
+  assert.deepEqual(result.args, ["hello world"]);
+  assert.equal(await fs.realpath(result.execPath), await fs.realpath(nodeRuntime.path));
+  assert.equal(result.fileOnly, "loaded");
+  assert(result.vmArgs.includes("--stack-trace-limit=42"));
+  await until(
+    () =>
+      vscode.tasks.taskExecutions.every(
+        (e) => e.task.source !== "IDEA Start Tool",
+      ),
+    "task did not exit",
+  );
+  const files = await fs.readdir(path.join(root, ".idea/runConfigurations"));
+  assert.equal(files.length, 1);
+  // Re-enter with defaults: existing arguments and environment must survive.
+  await vscode.commands.executeCommand(
+    "starttool.runEntry",
+    { file: doc.uri.fsPath, line: 3, config: { ...config, args: "", env: {} } },
+    false,
+  );
+  await until(
+    () =>
+      vscode.tasks.taskExecutions.every(
+        (e) => e.task.source !== "IDEA Start Tool",
+      ),
+    "second task did not exit",
+  );
+  assert.equal(
+    (await fs.readdir(path.join(root, ".idea/runConfigurations"))).length,
+    1,
+  );
+  assert.match(
+    await fs.readFile(
+      path.join(root, ".idea/runConfigurations", files[0]),
+      "utf8",
+    ),
+    /from-config/,
+  );
+  // Current-file mode must resolve fresh source and preserve saved launch settings.
+  await fs.rm(path.join(root, "run-result.json"));
+  await vscode.commands.executeCommand("starttool.configAction", "__file", "run");
+  await until(async () => {
+    try { return JSON.parse(await fs.readFile(path.join(root, "run-result.json"), "utf8")).token === "from-config"; }
+    catch { return false; }
+  }, "current-file toolbar action did not reuse configured environment");
+  await until(() => vscode.tasks.taskExecutions.every((e) => e.task.source !== "IDEA Start Tool"), "current-file task did not exit");
+  await vscode.commands.executeCommand("starttool.runWidget.focus");
+  let stopped = false;
+  const tracker = vscode.debug.registerDebugAdapterTrackerFactory("*", {
+    createDebugAdapterTracker: () => ({
+      onDidSendMessage: (m) => {
+        if (m.type === "event" && m.event === "stopped") stopped = true;
+      },
+    }),
+  });
+  const breakpoint = new vscode.SourceBreakpoint(
+    new vscode.Location(doc.uri, new vscode.Position(3, 0)),
+  );
+  vscode.debug.addBreakpoints([breakpoint]);
+  await vscode.commands.executeCommand(
+    "starttool.runEntry",
+    { file: doc.uri.fsPath, line: 3, config },
+    true,
+  );
+  await until(() => stopped, "debugger failed to hit breakpoint", 30000);
+  const session = vscode.debug.activeDebugSession;
+  assert(session);
+  const evaluation = await session.customRequest("evaluate", {
+    expression: "process.env.TOKEN",
+    context: "repl",
+  });
+  assert.match(evaluation.result, /from-config/);
+  const threads = await session.customRequest("threads");
+  assert(threads.threads.length);
+  const stack = await session.customRequest("stackTrace", {
+    threadId: threads.threads[0].id,
+  });
+  assert(stack.stackFrames.length);
+  const scopes = await session.customRequest("scopes", {
+    frameId: stack.stackFrames[0].id,
+  });
+  assert(scopes.scopes.length);
+  const vars = await session.customRequest("variables", {
+    variablesReference: scopes.scopes[0].variablesReference,
+  });
+  assert(Array.isArray(vars.variables));
+  await vscode.commands.executeCommand("starttool.debugPanel.focus");
+  await vscode.commands.executeCommand("starttool.debugRefresh");
+  await vscode.commands.executeCommand("starttool.stop");
+  await until(
+    () => !vscode.debug.activeDebugSession,
+    "debug session did not stop",
+  );
+  vscode.debug.removeBreakpoints([breakpoint]);
+  tracker.dispose();
+  // Stop must end the actual process and release its listening port.
+  await fs.writeFile(path.join(root, "long.js"), `const fs = require('node:fs');
+const path = require('node:path');
+const server = require('node:net').createServer();
+server.listen(0, '127.0.0.1', () => fs.writeFileSync(path.join(__dirname, 'long-result.json'), JSON.stringify({pid:process.pid, port:server.address().port})));
+setInterval(() => {}, 1000);
+`);
+  await vscode.commands.executeCommand("starttool.runEntry", { file: path.join(root, "long.js"), line: 3, config: { ...config, name: "Long running server", entry: "long.js", allowParallel: true } }, false);
+  await until(async () => { try { await fs.access(path.join(root, "long-result.json")); return true; } catch { return false; } }, "long running server did not start");
+  const live = JSON.parse(await fs.readFile(path.join(root, "long-result.json"), "utf8"));
+  process.kill(live.pid, 0);
+  await vscode.commands.executeCommand("starttool.stop");
+  await until(() => { try { process.kill(live.pid, 0); return false; } catch (error) { return error.code === "ESRCH"; } }, "stop did not terminate the service process");
+  await until(() => vscode.tasks.taskExecutions.every((e) => e.task.source !== "IDEA Start Tool"), "stopped task stayed active");
+  const probe = require("node:net").createServer();
+  await new Promise((resolve, reject) => { probe.once("error", reject); probe.listen(live.port, "127.0.0.1", resolve); });
+  await new Promise((resolve) => probe.close(resolve));
+  await vscode.commands.executeCommand("starttool.open");
+  console.log(
+    "STARTTOOL_HOST_TEST_PASSED: CodeLens run/edit actions, current-file toolbar, native terminal tasks, deduplication, native Node debugger, breakpoint, stack, scopes, variables, panels, process termination and port release",
+  );
+};

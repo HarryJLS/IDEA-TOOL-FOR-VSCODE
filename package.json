@@ -1,0 +1,612 @@
+{
+  "name": "idea-tool-for-vscode",
+  "displayName": "IDEA-tool-for-vscode",
+  "description": "IDEA 风格的一体化开发工具集：启动配置与入口识别（Java/Go/Rust/Python/TS/Vue/React）、工具链选择、构建与依赖窗口、IDEA 调试台，以及 Git Log 提交图谱、Git Blame 与 Commit 工具窗口。",
+  "version": "1.0.0",
+  "publisher": "Moxiao",
+  "author": {
+    "name": "Moxiao"
+  },
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/HarryJLS/IDEA-TOOL-FOR-VSCODE.git"
+  },
+  "bugs": {
+    "url": "https://github.com/HarryJLS/IDEA-TOOL-FOR-VSCODE/issues"
+  },
+  "homepage": "https://github.com/HarryJLS/IDEA-TOOL-FOR-VSCODE#readme",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Debuggers",
+    "SCM Providers",
+    "Other"
+  ],
+  "keywords": [
+    "idea",
+    "jetbrains",
+    "run",
+    "debug",
+    "build",
+    "maven",
+    "gradle",
+    "cargo",
+    "git",
+    "log",
+    "graph",
+    "blame",
+    "commit"
+  ],
+  "main": "./dist/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": false
+  },
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:gitJetLog.home",
+    "onView:gitJetLog.commitView",
+    "onCommand:gitJetLog.open",
+    "onCommand:gitJetLog.openCommit",
+    "onCommand:gitJetLog.diffPrevFile",
+    "onCommand:gitJetLog.diffNextFile",
+    "workspaceContains:.git",
+    "onCommand:gitJetLog.toggleBlame",
+    "onCommand:gitJetLog.showBlameCommit"
+  ],
+  "scripts": {
+    "compile": "tsc -p . && node esbuild.js",
+    "check": "tsc -p . --noEmit",
+    "typecheck": "tsc -p . --noEmit",
+    "watch": "node esbuild.js --watch",
+    "test": "tsx --test test/*.test.ts && node --test tests/*.test.cjs",
+    "test:host": "npm run compile && node test/run-host.cjs",
+    "package": "vsce package",
+    "publish:marketplace": "vsce publish",
+    "vscode:prepublish": "npm run compile"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "starttool.open",
+        "title": "编辑启动配置",
+        "category": "IDEA",
+        "icon": {
+          "light": "media/config.svg",
+          "dark": "media/config.svg"
+        }
+      },
+      {
+        "command": "starttool.select",
+        "title": "选择启动配置",
+        "category": "IDEA",
+        "icon": "$(list-selection)"
+      },
+      {
+        "command": "starttool.run",
+        "title": "运行所选配置",
+        "category": "IDEA",
+        "icon": {
+          "light": "media/run.svg",
+          "dark": "media/run.svg"
+        }
+      },
+      {
+        "command": "starttool.rerun",
+        "title": "重新运行所选配置",
+        "category": "IDEA",
+        "icon": {
+          "light": "media/rerun.svg",
+          "dark": "media/rerun.svg"
+        }
+      },
+      {
+        "command": "starttool.debug",
+        "title": "调试所选配置",
+        "category": "IDEA",
+        "icon": {
+          "light": "media/debug.svg",
+          "dark": "media/debug.svg"
+        }
+      },
+      {
+        "command": "starttool.stop",
+        "title": "停止 / 终止进程",
+        "category": "IDEA",
+        "icon": {
+          "light": "media/stop.svg",
+          "dark": "media/stop.svg"
+        },
+        "enablement": "starttool.hasRunning"
+      },
+      {
+        "command": "starttool.discover",
+        "title": "识别项目启动入口",
+        "category": "IDEA",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "starttool.runFileEntry",
+        "title": "运行当前文件入口",
+        "category": "IDEA",
+        "icon": {
+          "light": "media/run.svg",
+          "dark": "media/run.svg"
+        }
+      },
+      {
+        "command": "starttool.debugFileEntry",
+        "title": "调试当前文件入口",
+        "category": "IDEA",
+        "icon": {
+          "light": "media/debug.svg",
+          "dark": "media/debug.svg"
+        }
+      },
+      {
+        "command": "starttool.debugRefresh",
+        "title": "刷新线程和变量",
+        "category": "IDEA",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "starttool.watch",
+        "title": "添加监视表达式",
+        "category": "IDEA",
+        "icon": "$(add)"
+      },
+      {
+        "command": "starttool.buildProject",
+        "title": "编译项目",
+        "category": "IDEA",
+        "icon": {
+          "light": "media/hammer.svg",
+          "dark": "media/hammer.svg"
+        }
+      },
+      {
+        "command": "starttool.syncDependencies",
+        "title": "加载 / 同步项目依赖",
+        "category": "IDEA",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "starttool.openBuildView",
+        "title": "打开构建与依赖窗口",
+        "category": "IDEA",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "starttool.buildRefresh",
+        "title": "重新加载全部构建项目",
+        "category": "IDEA",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "starttool.buildCustomCommand",
+        "title": "执行自定义构建命令",
+        "category": "IDEA",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "starttool.toggleSkipTests",
+        "title": "切换跳过测试模式 (-DskipTests)",
+        "category": "IDEA",
+        "icon": "$(circle-slash)"
+      },
+      {
+        "command": "starttool.buildStop",
+        "title": "停止构建任务",
+        "category": "IDEA",
+        "icon": {
+          "light": "media/stop.svg",
+          "dark": "media/stop.svg"
+        },
+        "enablement": "starttool.buildRunning"
+      },
+      {
+        "command": "gitJetLog.open",
+        "title": "打开 Git Log 面板",
+        "category": "IDEA Git",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "gitJetLog.openCommit",
+        "title": "打开 Git Commit 窗口",
+        "category": "IDEA Git",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "gitJetLog.diffPrevFile",
+        "title": "上一个更改（跨文件）",
+        "category": "IDEA Git",
+        "icon": "$(arrow-circle-up)"
+      },
+      {
+        "command": "gitJetLog.diffNextFile",
+        "title": "下一个更改（跨文件）",
+        "category": "IDEA Git",
+        "icon": "$(arrow-circle-down)"
+      },
+      {
+        "command": "gitJetLog.toggleBlame",
+        "title": "开启/关闭 Git Blame",
+        "category": "IDEA Git",
+        "icon": "$(git-commit)"
+      },
+      {
+        "command": "gitJetLog.showBlameCommit",
+        "title": "在 Git Log 中查看此行提交",
+        "category": "IDEA Git",
+        "icon": "$(git-commit)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "gitJetLog.diffPrevFile",
+          "when": "isInDiffEditor && (gitJetLog.inDiff || resourceScheme == git-jetlog)",
+          "group": "navigation@1"
+        },
+        {
+          "command": "gitJetLog.diffNextFile",
+          "when": "isInDiffEditor && (gitJetLog.inDiff || resourceScheme == git-jetlog)",
+          "group": "navigation@2"
+        },
+        {
+          "command": "gitJetLog.open",
+          "when": "workspaceFolderCount > 0",
+          "group": "navigation@10"
+        },
+        {
+          "command": "gitJetLog.toggleBlame",
+          "when": "resourceScheme == file",
+          "group": "navigation@11"
+        },
+        {
+          "command": "starttool.buildProject",
+          "when": "workspaceFolderCount > 0",
+          "group": "navigation@79"
+        },
+        {
+          "command": "starttool.select",
+          "when": "workspaceFolderCount > 0",
+          "group": "navigation@80"
+        },
+        {
+          "command": "starttool.run",
+          "when": "workspaceFolderCount > 0 && !starttool.running",
+          "group": "navigation@81"
+        },
+        {
+          "command": "starttool.rerun",
+          "when": "workspaceFolderCount > 0 && starttool.running",
+          "group": "navigation@81"
+        },
+        {
+          "command": "starttool.debug",
+          "when": "workspaceFolderCount > 0 && !starttool.running",
+          "group": "navigation@82"
+        },
+        {
+          "command": "starttool.stop",
+          "when": "workspaceFolderCount > 0",
+          "group": "navigation@83"
+        },
+        {
+          "command": "starttool.open",
+          "when": "workspaceFolderCount > 0",
+          "group": "navigation@84"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "starttool.runFileEntry",
+          "when": "starttool.hasFileEntry",
+          "group": "1_starttool@1"
+        },
+        {
+          "command": "starttool.debugFileEntry",
+          "when": "starttool.hasFileEntry",
+          "group": "1_starttool@2"
+        },
+        {
+          "command": "gitJetLog.toggleBlame",
+          "when": "resourceScheme == file",
+          "group": "gitJetLog@1"
+        },
+        {
+          "command": "gitJetLog.showBlameCommit",
+          "when": "resourceScheme == file && gitJetLog.blameEnabled",
+          "group": "gitJetLog@2"
+        }
+      ],
+      "editor/lineNumber/context": [
+        {
+          "command": "starttool.runFileEntry",
+          "when": "starttool.hasFileEntry",
+          "group": "1_starttool@1"
+        },
+        {
+          "command": "starttool.debugFileEntry",
+          "when": "starttool.hasFileEntry",
+          "group": "1_starttool@2"
+        },
+        {
+          "command": "gitJetLog.toggleBlame",
+          "when": "resourceScheme == file",
+          "group": "gitJetLog@1"
+        },
+        {
+          "command": "gitJetLog.showBlameCommit",
+          "when": "resourceScheme == file && gitJetLog.blameEnabled",
+          "group": "gitJetLog@2"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "starttool.debugRefresh",
+          "when": "view == starttool.debugger",
+          "group": "navigation@1"
+        },
+        {
+          "command": "starttool.watch",
+          "when": "view == starttool.debugger",
+          "group": "navigation@2"
+        },
+        {
+          "command": "starttool.buildRefresh",
+          "when": "view == starttool.buildTree",
+          "group": "navigation@1"
+        }
+      ]
+    },
+    "views": {
+      "debug": [
+        {
+          "id": "starttool.debugger",
+          "name": "IDEA 线程和变量"
+        }
+      ],
+      "starttool-panel": [
+        {
+          "id": "starttool.debugPanel",
+          "name": "IDEA 调试台",
+          "type": "webview"
+        }
+      ],
+      "starttool-build": [
+        {
+          "id": "starttool.buildTree",
+          "name": "构建与依赖",
+          "type": "webview"
+        }
+      ],
+      "explorer": [
+        {
+          "id": "starttool.runWidget",
+          "name": "IDEA 启动",
+          "type": "webview"
+        }
+      ],
+      "gitJetLog": [
+        {
+          "id": "gitJetLog.home",
+          "name": "Git Log"
+        }
+      ],
+      "gitJetCommit": [
+        {
+          "id": "gitJetLog.commitView",
+          "type": "webview",
+          "name": "Commit"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "gitJetLog.home",
+        "contents": "Git Log 面板已在下方的编辑器组打开。\n[重新打开面板](command:gitJetLog.open)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "starttool.buildProject",
+        "key": "ctrl+f9",
+        "mac": "cmd+f9",
+        "when": "workspaceFolderCount > 0"
+      },
+      {
+        "command": "starttool.run",
+        "key": "ctrl+alt+r",
+        "mac": "cmd+alt+r",
+        "when": "workspaceFolderCount > 0"
+      },
+      {
+        "command": "starttool.debug",
+        "key": "ctrl+alt+d",
+        "mac": "cmd+alt+f9",
+        "when": "workspaceFolderCount > 0"
+      },
+      {
+        "command": "starttool.stop",
+        "key": "ctrl+f2",
+        "mac": "cmd+f2",
+        "when": "workspaceFolderCount > 0 && starttool.hasRunning"
+      },
+      {
+        "command": "gitJetLog.diffNextFile",
+        "key": "alt+f5",
+        "when": "isInDiffEditor && (gitJetLog.inDiff || resourceScheme == git-jetlog)"
+      },
+      {
+        "command": "gitJetLog.diffPrevFile",
+        "key": "shift+alt+f5",
+        "when": "isInDiffEditor && (gitJetLog.inDiff || resourceScheme == git-jetlog)"
+      },
+      {
+        "command": "gitJetLog.diffNextFile",
+        "key": "f7",
+        "when": "isInDiffEditor && (gitJetLog.inDiff || resourceScheme == git-jetlog)"
+      },
+      {
+        "command": "gitJetLog.diffPrevFile",
+        "key": "shift+f7",
+        "when": "isInDiffEditor && (gitJetLog.inDiff || resourceScheme == git-jetlog)"
+      }
+    ],
+    "configuration": [
+      {
+        "title": "IDEA Tool · 启动与构建",
+        "properties": {
+          "starttool.autoDiscover": {
+            "type": "boolean",
+            "default": true,
+            "description": "自动识别 Java、Go、Rust、Python、TypeScript、Vue 和 React 项目的启动入口。"
+          },
+          "starttool.gutterIcons": {
+            "type": "boolean",
+            "default": true,
+            "description": "在入口上方显示可点击的运行、调试和编辑配置 CodeLens。"
+          },
+          "starttool.python": {
+            "type": "string",
+            "default": "python3",
+            "description": "运行 Python 使用的解释器路径。"
+          },
+          "starttool.toolchainPaths": {
+            "type": "object",
+            "default": {},
+            "scope": "machine",
+            "description": "全局保存的自定义工具链路径。配置页面每次打开时合并这些路径与系统扫描结果；TypeScript、Vue 和 React 使用 node 列表。",
+            "additionalProperties": false,
+            "properties": {
+              "java": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "uniqueItems": true,
+                "description": "Java JDK 安装目录或可执行文件的绝对路径。"
+              },
+              "go": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "uniqueItems": true,
+                "description": "Go 安装目录或可执行文件的绝对路径。"
+              },
+              "rust": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "uniqueItems": true,
+                "description": "Rust / Cargo 安装目录或可执行文件的绝对路径。"
+              },
+              "python": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "uniqueItems": true,
+                "description": "Python 安装目录或可执行文件的绝对路径。"
+              },
+              "node": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "uniqueItems": true,
+                "description": "Node.js 安装目录或可执行文件的绝对路径。"
+              }
+            }
+          }
+        }
+      },
+      {
+        "title": "IDEA Tool · Git",
+        "properties": {
+          "gitJetLog.pageSize": {
+            "type": "number",
+            "default": 200,
+            "minimum": 50,
+            "maximum": 2000,
+            "description": "每次从 git 加载的提交条数。越大首次加载越慢、内存越高。"
+          },
+          "gitJetLog.autoRefresh": {
+            "type": "boolean",
+            "default": true,
+            "description": "仓库 refs 变化时自动刷新。仅在面板可见时生效，且带 600ms 防抖。"
+          },
+          "gitJetLog.openInBelowGroup": {
+            "type": "boolean",
+            "default": true,
+            "description": "打开面板时放入下方编辑器组，形成上下分屏，中间分隔条可拖动。关闭则作为普通全屏标签页打开。"
+          },
+          "gitJetLog.commitDoubleClickAction": {
+            "type": "string",
+            "enum": [
+              "diff",
+              "source"
+            ],
+            "default": "diff",
+            "description": "在 Commit 工具窗口中双击文件时的默认动作：打开差异对比（diff）或跳转到源文件（source）。"
+          },
+          "gitJetLog.reuseDiffTab": {
+            "type": "boolean",
+            "default": true,
+            "description": "打开新的变更对比（Diff）页面时，自动关闭之前由本插件打开的其他变更对比标签页（已固定或含未保存修改的标签页除外）。"
+          }
+        }
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "starttool-build",
+          "title": "IDEA 构建",
+          "icon": "media/build.svg"
+        },
+        {
+          "id": "gitJetLog",
+          "title": "Git Log",
+          "icon": "media/git-log.svg"
+        },
+        {
+          "id": "gitJetCommit",
+          "title": "Git Commit",
+          "icon": "media/git-commit.svg"
+        }
+      ],
+      "panel": [
+        {
+          "id": "starttool-panel",
+          "title": "IDEA 调试",
+          "icon": "media/run.svg"
+        }
+      ]
+    }
+  },
+  "dependencies": {
+    "fast-xml-parser": "^5.0.0",
+    "smol-toml": "^1.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "1.95.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.20.2",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

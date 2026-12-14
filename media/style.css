@@ -1,0 +1,617 @@
+/* Git JetLog 面板样式
+ * 颜色优先取自 VS Code 主题变量，保证与当前主题一致；
+ * 分支 chip 与 graph 使用固定色板，与 JetBrains 的观感对齐。
+ */
+
+:root {
+  --row-h: 26px;
+  --border: var(--vscode-panel-border, #2b2d30);
+  --bg: var(--vscode-editor-background, #1e1f22);
+  --fg: var(--vscode-editor-foreground, #bcbec4);
+  --dim: var(--vscode-descriptionForeground, #868a91);
+  --hover: var(--vscode-list-hoverBackground, #2a2d2e);
+  --sel: var(--vscode-list-activeSelectionBackground, #2e436e);
+  --sel-fg: var(--vscode-list-activeSelectionForeground, #ffffff);
+  --accent: var(--vscode-focusBorder, #3574f0);
+  --side-bg: var(--vscode-sideBar-background, transparent);
+  /* 官网语义配色：https://www.jetbrains.com/help/idea/log-tab.html#CommitsPane */
+  --ref-head: #e5c07b;
+  --ref-local: #6fbd79;
+  --ref-remote: #b18be8;
+  --selected-bg: #294f8c;
+  --selected-fg: #ffffff;
+  --selected-border: var(--vscode-contrastActiveBorder, #78a9ff);
+  --tree-guide: rgba(255, 255, 255, 0.14);
+}
+
+body.vscode-light {
+  --ref-head: #997000;
+  --ref-local: #28753c;
+  --ref-remote: #7952b3;
+  --selected-bg: #c6dbff;
+  --selected-fg: #142a50;
+  --selected-border: #3574f0;
+  --tree-guide: rgba(0, 0, 0, 0.12);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  font-size: 12px;
+  user-select: none;
+}
+
+body.resizing,
+body.resizing * {
+  cursor: col-resize !important;
+}
+
+#app {
+  display: grid;
+  grid-template-columns: 240px 3px minmax(0, 1fr) 3px 340px;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.sidebar,
+.details {
+  background: var(--side-bg);
+}
+
+.pane-head {
+  flex: 0 0 auto;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dim);
+  border-bottom: 1px solid var(--border);
+  background: var(--side-bg);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.log-head {
+  justify-content: space-between;
+}
+
+.head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.icon-btn {
+  background: transparent;
+  border: none;
+  color: var(--dim);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 3px;
+}
+
+.icon-btn:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+
+/* 左侧分支树顶部工具栏 */
+.toolbar {
+  margin-left: auto;
+  display: flex;
+  gap: 2px;
+}
+
+.toolbar .icon-btn {
+  font-size: 13px;
+  padding: 2px 5px;
+  opacity: 0.85;
+}
+
+.toolbar .icon-btn:hover {
+  opacity: 1;
+}
+
+/* 分支右键菜单 */
+.ctx-menu {
+  position: fixed;
+  z-index: 1000;
+  min-width: 160px;
+  padding: 4px;
+  background: var(--vscode-menu-background, #252526);
+  border: 1px solid var(--vscode-menu-border, #454545);
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+
+.ctx-item {
+  padding: 4px 10px;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  color: var(--vscode-menu-foreground, var(--fg));
+}
+
+.ctx-item:hover {
+  background: var(--vscode-menu-selectionBackground, var(--sel));
+  color: var(--vscode-menu-selectionForeground, var(--sel-fg));
+}
+
+.ctx-item.danger {
+  color: #ef6a7a;
+}
+
+.ctx-item.disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ctx-item.disabled:hover {
+  background: transparent;
+  color: inherit;
+}
+
+.ctx-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--vscode-menu-separatorBackground, rgba(255, 255, 255, 0.12));
+}
+
+.log-title {
+  color: var(--fg);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hint {
+  color: var(--dim);
+  font-weight: 400;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hint.visible {
+  opacity: 1;
+}
+
+.scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+}
+
+.scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 5px;
+}
+
+.scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* ===== 左侧分支树 ===== */
+
+.group > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 5px 8px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--vscode-descriptionForeground, #a5abb3);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.group > summary::-webkit-details-marker {
+  display: none;
+}
+
+.group > summary::before {
+  content: '▸';
+  font-size: 9px;
+}
+
+.group[open] > summary::before {
+  content: '▾';
+}
+
+.group > summary:hover {
+  background: var(--hover);
+}
+
+.group.sub > summary {
+  padding-left: 16px;
+}
+
+.branch-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px 3px 22px;
+  cursor: pointer;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+.branch-row:hover {
+  background: var(--hover);
+}
+
+.branch-row.local .bicon {
+  color: var(--ref-local);
+}
+
+.branch-row.remote .bicon {
+  color: var(--ref-remote);
+}
+
+.branch-row.current .bicon {
+  color: var(--ref-head);
+}
+
+.branch-row.active {
+  background: var(--selected-bg);
+  color: var(--selected-fg);
+  box-shadow: inset 3px 0 0 var(--selected-border);
+}
+
+.bicon {
+  flex: 0 0 auto;
+  width: 12px;
+  text-align: center;
+  color: var(--dim);
+  font-size: 10px;
+}
+
+.bname {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.track {
+  margin-left: auto;
+  color: var(--dim);
+  font-size: 10px;
+}
+
+.branch-row.active .track {
+  color: var(--selected-fg);
+  opacity: 0.75;
+}
+
+/* ===== 中间提交列表（虚拟滚动） ===== */
+
+#log-viewport {
+  position: relative;
+}
+
+#log-spacer {
+  width: 1px;
+  pointer-events: none;
+}
+
+#log-rows {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+}
+
+.row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: var(--row-h);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 104px 104px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px 0 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.row:hover {
+  background: var(--hover);
+}
+
+.row.selected,
+.row.selected:hover {
+  background: var(--selected-bg);
+  color: var(--selected-fg);
+  box-shadow: inset 4px 0 0 var(--selected-border), inset 0 1px 0 var(--selected-border), inset 0 -1px 0 var(--selected-border);
+}
+
+.row.selected .subject {
+  font-weight: 600;
+}
+
+.row.selected .author,
+.row.selected .date {
+  color: var(--selected-fg);
+  opacity: 1;
+}
+
+/* 合并记录的文字淡化，选中时仍保留层次；图谱和引用标签保持可辨识。 */
+.row.merge .subject,
+.row.merge .author,
+.row.merge .date {
+  opacity: 0.6;
+}
+
+.row .graph {
+  display: flex;
+  align-items: center;
+  padding-right: 6px;
+}
+
+.row svg {
+  display: block;
+  overflow: visible;
+}
+
+.row svg path {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.row svg circle {
+  stroke: var(--bg);
+  stroke-width: 1.5;
+}
+
+.msg {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.subject {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.author {
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.date {
+  color: var(--dim);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.chip {
+  flex: 0 0 auto;
+  font-size: 10px;
+  line-height: 16px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #cfd3d8;
+  background: rgba(255, 255, 255, 0.06);
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chip.head {
+  background: #665325;
+  border-color: var(--ref-head);
+  color: #fff0b5;
+}
+
+.chip.branch {
+  background: #315c3b;
+  border-color: var(--ref-local);
+  color: #dff5df;
+}
+
+.chip.remote {
+  background: #5a3f73;
+  border-color: var(--ref-remote);
+  color: #eddcf7;
+}
+
+.chip.tag {
+  background: #6b5a2a;
+  border-color: #8f7a3a;
+  color: #f7edd8;
+}
+
+body.vscode-light .chip.head { background: #fff1b8; color: #664b00; }
+body.vscode-light .chip.branch { background: #d7eedb; color: #215f30; }
+body.vscode-light .chip.remote { background: #eadffc; color: #644294; }
+
+/* ===== 右侧文件树（仿 JetBrains：层级引导线 + 文件夹图标） ===== */
+
+/* 每一级子节点缩进并画一条竖线，形成可读的层级索引 */
+.ft-children {
+  margin-left: 12px;
+  padding-left: 9px;
+  border-left: 1px solid var(--tree-guide);
+}
+
+.ft-row,
+.ft-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 2px;
+  cursor: pointer;
+  white-space: nowrap;
+  border-radius: 3px;
+}
+
+.ft-row:hover,
+.ft-file:hover {
+  background: var(--hover);
+}
+
+.ft-file.selected,
+.ft-file.selected:hover {
+  background: var(--selected-bg);
+  color: var(--selected-fg);
+  box-shadow: inset 4px 0 0 var(--selected-border), inset 0 1px 0 var(--selected-border), inset 0 -1px 0 var(--selected-border);
+}
+
+.ft-dir > summary {
+  list-style: none;
+}
+
+.ft-dir > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* 折叠三角：目录行用它，文件行用状态字母占同样宽度，保证图标纵向对齐 */
+.twist {
+  flex: 0 0 auto;
+  width: 12px;
+  text-align: center;
+  font-size: 9px;
+  color: var(--dim);
+}
+
+.twist::before {
+  content: '▸';
+}
+
+.ft-dir[open] > summary .twist::before {
+  content: '▾';
+}
+
+.ft-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.ft-icon svg {
+  display: block;
+}
+
+/* 目录展开 / 折叠切换两套图标：折起时用经典文件夹，展开时用开盖文件夹 */
+.ft-icon .ico-open {
+  display: none;
+}
+
+.ft-dir[open] > summary .ico-open {
+  display: inline-flex;
+}
+
+.ft-dir[open] > summary .ico-closed {
+  display: none;
+}
+
+.ft-root > summary .fname {
+  font-weight: 600;
+}
+
+.fname {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.muted {
+  color: var(--dim);
+  font-size: 10px;
+}
+
+.status {
+  flex: 0 0 auto;
+  width: 12px;
+  text-align: center;
+  font-size: 10px;
+  font-weight: 700;
+  opacity: 0.9;
+}
+
+/* 变更类型配色：新增绿、修改蓝、删除红、重命名/复制橙 */
+.ft-file.s-A .fname,
+.ft-file.s-A .status {
+  color: #4cbb6c;
+}
+
+.ft-file.s-M .fname,
+.ft-file.s-M .status {
+  color: #4f9cf0;
+}
+
+.ft-file.s-D .fname,
+.ft-file.s-D .status {
+  color: #ef6a7a;
+}
+
+.ft-file.s-R .fname,
+.ft-file.s-R .status,
+.ft-file.s-C .fname,
+.ft-file.s-C .status {
+  color: #d9a03c;
+}
+
+.ft-file.selected .fname,
+.ft-file.selected .status {
+  color: var(--sel-fg);
+}
+
+.empty {
+  padding: 16px;
+  color: var(--dim);
+  text-align: center;
+}
+
+/* ===== 分栏拖动条 ===== */
+
+.splitter {
+  cursor: col-resize;
+  background: var(--border);
+}
+
+.splitter:hover {
+  background: var(--accent);
+}
