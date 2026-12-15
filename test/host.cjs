@@ -20,11 +20,20 @@ exports.run = async function () {
   await extension.activate();
   const { loadSource } = require(path.join(__dirname, "../tests/helpers.cjs"));
   const { scanToolchains } = loadSource("src/toolchains.ts");
+  const { RefSymbolKind } = loadSource("src/copyReference.ts");
+  for (const [name, value] of Object.entries(RefSymbolKind)) {
+    assert.equal(
+      value,
+      vscode.SymbolKind[name],
+      `RefSymbolKind.${name} must match vscode.SymbolKind`,
+    );
+  }
   const installed = await scanToolchains();
   const nodeRuntime = installed.find(item => item.kind === "node" && !item.error);
   assert(nodeRuntime, "system scan must find an installed Node runtime");
   const commands = await vscode.commands.getCommands(true);
   assert(commands.includes("starttool.open"));
+  assert(commands.includes("starttool.copyReference"));
   assert(commands.includes("starttool.runEntry"));
   assert(commands.includes("starttool.configAction"));
   assert(commands.includes("gitJetLog.open"));
@@ -190,8 +199,29 @@ setInterval(() => {}, 1000);
   const probe = require("node:net").createServer();
   await new Promise((resolve, reject) => { probe.once("error", reject); probe.listen(live.port, "127.0.0.1", resolve); });
   await new Promise((resolve) => probe.close(resolve));
+  // Copy Reference must work even without a Java language server: the text
+  // fallback resolves the enclosing class/method and writes the IDEA-style
+  // qualified reference to the clipboard.
+  const javaSource = `package com.zhongan.castle.zeus.ops.api.controller;
+
+public class ZenithRuleController {
+    public void bindChatId() {
+        // cursor
+    }
+}`;
+  const javaPath = path.join(root, "ZenithRuleController.java");
+  await fs.writeFile(javaPath, javaSource);
+  const javaDoc = await vscode.workspace.openTextDocument(javaPath);
+  const javaEditor = await vscode.window.showTextDocument(javaDoc);
+  const cursor = javaDoc.positionAt(javaSource.indexOf("// cursor"));
+  javaEditor.selection = new vscode.Selection(cursor, cursor);
+  await vscode.commands.executeCommand("starttool.copyReference");
+  assert.equal(
+    await vscode.env.clipboard.readText(),
+    "com.zhongan.castle.zeus.ops.api.controller.ZenithRuleController#bindChatId",
+  );
   await vscode.commands.executeCommand("starttool.open");
   console.log(
-    "STARTTOOL_HOST_TEST_PASSED: CodeLens run/edit actions, current-file toolbar, native terminal tasks, deduplication, native Node debugger, breakpoint, stack, scopes, variables, panels, process termination and port release",
+    "STARTTOOL_HOST_TEST_PASSED: CodeLens run/edit actions, current-file toolbar, native terminal tasks, deduplication, native Node debugger, breakpoint, stack, scopes, variables, panels, process termination, port release and Copy Reference",
   );
 };

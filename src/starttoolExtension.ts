@@ -12,6 +12,7 @@ import { RunWidget } from "./runWidget";
 import { BuildProject, isWithinDir, shouldSkipBuildPath } from "./buildModel";
 import { BuildRunner } from "./buildRunner";
 import { BuildView } from "./buildView";
+import { copyReferenceAt } from "./copyReferenceCommand";
 
 const SOURCE_GLOB = "**/*.{rs,java,py,go,ts,tsx,mts,cts,js,jsx,cjs,mjs}";
 const PACKAGE_JSON_GLOB = "**/package.json";
@@ -174,6 +175,24 @@ function buildCodeLenses(fresh: Entry[]): vscode.CodeLens[] {
 export async function activateStarttool(
   context: vscode.ExtensionContext,
 ): Promise<void> {
+  // Copy Reference is a read-only editor action. Register it before the
+  // workspace-root check so it also works for standalone files.
+  context.subscriptions.push(
+    vscode.commands.registerCommand("starttool.copyReference", async () => {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) {
+        void vscode.window.showWarningMessage("请先在编辑器中打开代码文件");
+        return;
+      }
+      try {
+        await copyReferenceAt(editor);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        void vscode.window.showErrorMessage(`IDEA Tool: ${message}`);
+      }
+    }),
+  );
+
   if (!vscode.workspace.isTrusted) {
     let initialized = false;
     context.subscriptions.push(

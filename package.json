@@ -2,7 +2,7 @@
   "name": "idea-tool-for-vscode",
   "displayName": "IDEA-tool-for-vscode",
   "description": "IDEA 风格的一体化开发工具集：启动配置与入口识别（Java/Go/Rust/Python/TS/Vue/React）、工具链选择、构建与依赖窗口、IDEA 调试台，以及 Git Log 提交图谱、Git Blame 与 Commit 工具窗口。",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "publisher": "Moxiao",
   "author": {
     "name": "Moxiao"
@@ -79,6 +79,11 @@
           "light": "media/config.svg",
           "dark": "media/config.svg"
         }
+      },
+      {
+        "command": "starttool.copyReference",
+        "title": "复制引用（Copy Reference）",
+        "category": "IDEA"
       },
       {
         "command": "starttool.select",
@@ -315,6 +320,11 @@
           "group": "1_starttool@2"
         },
         {
+          "command": "starttool.copyReference",
+          "when": "resourceScheme == file",
+          "group": "9_cutcopypaste@10"
+        },
+        {
           "command": "gitJetLog.toggleBlame",
           "when": "resourceScheme == file",
           "group": "gitJetLog@1"
@@ -457,6 +467,12 @@
         "command": "gitJetLog.diffPrevFile",
         "key": "shift+f7",
         "when": "isInDiffEditor && (gitJetLog.inDiff || resourceScheme == git-jetlog)"
+      },
+      {
+        "command": "starttool.copyReference",
+        "key": "ctrl+alt+shift+c",
+        "mac": "cmd+alt+shift+c",
+        "when": "editorTextFocus"
       }
     ],
     "configuration": [

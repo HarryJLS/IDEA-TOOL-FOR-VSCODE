@@ -42,6 +42,12 @@
   - **控制台**：过滤、自动换行、清空、堆栈 `file:line` 跳转、交互式 REPL 表达式求值。
 - 底部 **IDEA 调试** 面板同时提供 **IDEA 线程和变量** 原生视图。
 
+### Copy Reference（复制引用）
+
+- 将光标放在类、方法、字段或任意符号上，按 `⌥⌘⇧C`（Windows / Linux `Ctrl+Alt+Shift+C`），或在编辑器右键选择 **复制引用（Copy Reference）**，即可复制 IDEA 风格的完全限定引用，例如 `com.zhongan.castle.zeus.ops.api.controller.ZenithRuleController#bindChatId`。
+- 支持多语言：Java / Kotlin / Scala（包名 + 嵌套类型 + `#成员`）、Go（module + 包路径，含 `(*Type).Method` 指针接收者）、Rust（`crate::` 或 crate 名）、Python（模块路径）、C#、PHP、Ruby，以及 TypeScript / JavaScript / Vue 等语言（工作区相对文件路径 + `#符号`）。
+- 光标位于符号引用（方法调用、类型使用等）上时会自动解析到定义处；未安装对应语言服务时，Java / Kotlin 会退化为轻量文本解析，仍可复制所在类与方法。
+
 ### Git Log、Blame 与 Commit
 
 ![Git Log 与 Commit 工具窗口](media/screenshots/git-log-commit.jpg)
@@ -60,6 +66,7 @@
 | 运行所选配置 | `⌘⌥R` | `Ctrl+Alt+R` |
 | 调试所选配置 | `⌘⌥F9` | `Ctrl+Alt+D` |
 | 停止 / 终止进程 | `⌘F2` | `Ctrl+F2` |
+| 复制引用 | `⌥⌘⇧C` | `Ctrl+Alt+Shift+C` |
 | 上一个 / 下一个更改（diff 内） | `⇧F7` / `F7`、`⇧⌥F5` / `⌥F5` | 同左 |
 
 ## 配置项
