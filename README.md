@@ -68,6 +68,7 @@
 | --- | --- | --- |
 | `starttool.autoDiscover` | `true` | 自动识别项目启动入口 |
 | `starttool.gutterIcons` | `true` | 显示入口 CodeLens |
+| `starttool.python` | `"python3"` | 运行 Python 使用的解释器路径 |
 | `starttool.toolchainPaths` | `{}` | 全局自定义工具链路径 |
 | `gitJetLog.pageSize` | `200` | Git Log 每次加载提交数 |
 | `gitJetLog.autoRefresh` | `true` | refs 变化自动刷新（面板可见时） |
@@ -110,7 +111,8 @@ git push origin main --follow-tags
 ```bash
 npm ci
 npm run check      # TypeScript 类型检查
-npm run compile    # tsc 编译扩展 + esbuild 打包 Git Webview
+npm run compile    # esbuild 打包扩展与 Git Webview
+npm run compile:prod # 生产压缩构建（无 sourcemap）
 npm test           # 启动/构建/Git 单元测试（tsx + node:test）
 npm run test:host  # 扩展开发宿主冒烟测试
 npm run package    # 生成 .vsix

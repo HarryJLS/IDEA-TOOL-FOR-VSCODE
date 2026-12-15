@@ -38,17 +38,19 @@ tests/                       Git 功能回归测试（node:test，加载 src 源
 dist/                        tsc + esbuild 生成产物，不要编辑
 ```
 
-`tsc` 将扩展端（含 `src/webview/*.ts`）编译到 `dist/`，`esbuild` 随后把 `src/webview/main.ts` 与 `commitMain.ts` 打包为浏览器 IIFE 覆盖 `dist/webview/main.js` 与 `commitMain.js`。Git Webview HTML 引用 `media/style.css`、`media/commit.css` 与 `dist/webview/*.js`。
+`esbuild.js` 统一打包扩展宿主入口（`src/extension.ts -> dist/extension.js`，Node/CJS，`vscode` external）和两个浏览器端 Git Webview（`dist/webview/main.js`、`dist/webview/commitMain.js`，IIFE），非 watch 模式下会先清理 `dist/` 避免死文件进入 VSIX。`tsc` 仅用于类型检查（`npm run check`）。Git Webview HTML 引用 `media/style.css`、`media/commit.css` 与 `dist/webview/*.js`。
 
 ## 构建与测试命令
 
 使用 Node.js 22（CI 环境），本地 `npm ci` 安装依赖。
 
 - `npm run check`：TypeScript 类型检查，不生成文件。
-- `npm run compile`：`tsc -p . && node esbuild.js`，生成 `dist/` 与 Git Webview 打包产物。
+- `npm run compile`：`node esbuild.js`，开发模式打包扩展宿主与 Git Webview 到 `dist/`（含 sourcemap）。
+- `npm run compile:prod`：`node esbuild.js --production`，生产压缩构建（无 sourcemap）。
+- `npm run watch`：`node esbuild.js --watch`，同时监听扩展宿主与 Git Webview 变更。
 - `npm test`：运行启动/构建测试（`tsx --test test/*.test.ts`）和 Git 测试（`node --test tests/*.test.cjs`）。
 - `npm run test:host`：编译后在 VS Code 扩展宿主运行冒烟测试；可用 `STARTTOOL_VSCODE` 指定 VS Code 可执行文件。
-- `npm run package`：`vsce package`，触发 `vscode:prepublish` 编译并生成 `.vsix`。
+- `npm run package`：`vsce package --no-dependencies`，触发 `vscode:prepublish`（`npm run compile:prod`）并生成无 `node_modules` 冗余文件的 `.vsix`。
 - `npm run publish:marketplace`：本地发布；Marketplace 已启用 Trusted Publishing，推荐通过 GitHub Actions OIDC 发布。
 
 修改功能后至少运行 `npm run check` 与相关测试；涉及 Webview/扩展生命周期时运行 `npm run test:host`。
@@ -88,7 +90,7 @@ dist/                        tsc + esbuild 生成产物，不要编辑
 - **Trusted Publishing 策略**：位于 Marketplace 发布者页 Trusted Publishing：Provider `GitHub Actions`、Repository owner `HarryJLS`、Repository `IDEA-TOOL-FOR-VSCODE`、Workflow `release.yml`、Environment 留空。若修改工作流文件名、仓库名或新增 Environment，必须同步更新策略，否则 OIDC 换取凭证失败。私有仓库首次 token 交换需在策略创建后 48 小时内完成。
 - **工作流权限**：发布 job 必须保留 `permissions: id-token: write`（OIDC）以及 `contents: write`（创建 GitHub Release）；发布步骤使用 `npx vsce publish --oidc --packagePath <vsix>`，不要改回 `--pat "$VSCE_PAT"`。
 - **发布者 ID 大小写一致**：`package.json` 的 `publisher` 必须与 Marketplace 发布者标识一致（当前为 `Moxiao`，扩展 ID 为 `Moxiao.idea-tool-for-vscode`）；`test/host.cjs` 中的扩展 ID 和 `README.md` 同步维护。改变 `publisher` 会改变扩展 ID，需要重新打包并重新发布。
-- **触发方式**：工作流只监听 `v*` 标签推送和 `workflow_dispatch`；普通 push 到 `main` 不会触发工作流，也不会发布。标签版本必须与 `package.json` 一致。标准流程：`npm version patch --no-git-tag-version` → 更新 `CHANGELOG.md` → `git commit` → `git tag vX.Y.Z` → `git push origin main --follow-tags`。
+- **触发方式**：推送到 `main` 或发起 PR 会运行类型检查、单元测试、VSIX 打包与 artifact 上传，不会创建 Release 或发布到 Marketplace；只有推送与 `package.json` 版本一致的 `v*` 标签（或手动触发 `workflow_dispatch` 且勾选 `publish`）才会自动发布。标准流程：`npm version patch --no-git-tag-version` → 更新 `CHANGELOG.md` → `git commit` → `git tag vX.Y.Z` → `git push origin main --follow-tags`。
 - **版本冲突**：Marketplace 不接受同一版本重复发布；失败修复后重跑前需检查该版本是否已成功上传，已成功则先提升 `package.json` 版本再打新标签。`workflow_dispatch` 使用当前版本发布，同样受此限制（同名版本已存在会失败）。
 - **README 图片**：打包时 `vsce` 会把 `README.md` 的相对图片链接改写为 GitHub `raw/HEAD` 地址；`media/screenshots/` 通过 `.vscodeignore` 不进入 VSIX，但必须提交并推送到 `main`，否则 Marketplace 页面图片会 404。Marketplace 页面更新可能有几分钟延迟。
 - **发布验证**：标签推送后在 Actions 运行日志确认出现 `Published Moxiao.idea-tool-for-vscode vX.Y.Z.`，并检查 `https://marketplace.visualstudio.com/items?itemName=Moxiao.idea-tool-for-vscode`。

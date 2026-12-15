@@ -1,9 +1,4 @@
-node_modules/@types/**
-node_modules/typescript/**
-node_modules/tsx/**
-node_modules/@vscode/**
-node_modules/esbuild/**
-node_modules/@esbuild/**
+node_modules/**
 src/**
 test/**
 tests/**

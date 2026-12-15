@@ -18,7 +18,8 @@ exports.run = async function () {
   );
   assert(extension);
   await extension.activate();
-  const { scanToolchains } = require(path.join(__dirname, "../dist/toolchains"));
+  const { loadSource } = require(path.join(__dirname, "../tests/helpers.cjs"));
+  const { scanToolchains } = loadSource("src/toolchains.ts");
   const installed = await scanToolchains();
   const nodeRuntime = installed.find(item => item.kind === "node" && !item.error);
   assert(nodeRuntime, "system scan must find an installed Node runtime");
@@ -26,6 +27,11 @@ exports.run = async function () {
   assert(commands.includes("starttool.open"));
   assert(commands.includes("starttool.runEntry"));
   assert(commands.includes("starttool.configAction"));
+  assert(commands.includes("gitJetLog.open"));
+  assert(commands.includes("gitJetLog.openCommit"));
+  assert(commands.includes("gitJetLog.toggleBlame"));
+  assert(commands.includes("gitJetLog.diffPrevFile"));
+  assert(commands.includes("gitJetLog.diffNextFile"));
   await fs.access(path.join(root, ".idea/runConfigurations"));
   const doc = await vscode.workspace.openTextDocument(
     path.join(root, "server.js"),

@@ -379,7 +379,7 @@ async function initializeExtension(
       try {
         await fn(...args);
       } catch (e: any) {
-        vscode.window.showErrorMessage(`IDEA Start Tool: ${e.message}`);
+        vscode.window.showErrorMessage(`IDEA Tool: ${e.message}`);
       }
     };
 
