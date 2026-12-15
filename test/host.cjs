@@ -34,6 +34,7 @@ exports.run = async function () {
   const commands = await vscode.commands.getCommands(true);
   assert(commands.includes("starttool.open"));
   assert(commands.includes("starttool.copyReference"));
+  assert(commands.includes("starttool.searchRoutes"));
   assert(commands.includes("starttool.runEntry"));
   assert(commands.includes("starttool.configAction"));
   assert(commands.includes("gitJetLog.open"));
@@ -220,6 +221,65 @@ public class ZenithRuleController {
     await vscode.env.clipboard.readText(),
     "com.zhongan.castle.zeus.ops.api.controller.ZenithRuleController#bindChatId",
   );
+  // Search a composed route using a concrete URL, then accept the first result
+  // through the native QuickPick and check its exact annotation location.
+  const routePath = path.join(root, "RouteController.java");
+  await fs.writeFile(routePath, `@RestController
+@RequestMapping("/api/users")
+public class RouteController {
+  @GetMapping("/{id}")
+  public void getUser() {}
+}`);
+  const selectRoute = async (query, expectedLabel) => {
+    let routePicker;
+    let hidden = false;
+    const acceptEvents = [];
+    const pickerEvents = [];
+    const createQuickPick = vscode.window.createQuickPick;
+    vscode.window.createQuickPick = function (...args) {
+      routePicker = createQuickPick.apply(this, args);
+      pickerEvents.push(
+        routePicker.onDidAccept(() => acceptEvents.push({
+          busy: routePicker.busy,
+          selected: routePicker.selectedItems.map(item => item.label),
+          active: routePicker.activeItems.map(item => item.label),
+        })),
+        routePicker.onDidHide(() => { hidden = true; }),
+      );
+      return routePicker;
+    };
+    try {
+      await vscode.commands.executeCommand("starttool.searchRoutes", query);
+      await until(() => routePicker && !routePicker.busy, "route search did not finish indexing");
+      assert.equal(routePicker.items[0].label, expectedLabel, JSON.stringify(routePicker.items));
+      // QuickPick updates cross the extension-host IPC boundary. Retry the
+      // native action while it is ready until the UI acknowledges acceptance.
+      try {
+        await until(async () => {
+          if (vscode.window.activeTextEditor?.document.uri.fsPath === routePath
+            && vscode.window.activeTextEditor.selection.active.line === 3) return true;
+          if (!hidden && !routePicker.busy) {
+            await vscode.commands.executeCommand("workbench.action.acceptSelectedQuickOpenItem");
+          }
+          return false;
+        }, "route search did not open the declaration");
+      } catch (error) {
+        throw new Error(`${error.message}: ${JSON.stringify({ hidden, acceptEvents,
+          activeEditor: vscode.window.activeTextEditor?.document.uri.fsPath,
+          line: vscode.window.activeTextEditor?.selection.active.line })}`);
+      }
+    } finally {
+      vscode.window.createQuickPick = createQuickPick;
+      for (const subscription of pickerEvents) subscription.dispose();
+    }
+  };
+  await selectRoute("GET http://localhost:8080/api/users/42?name=test", "GET /api/users/{id}");
+  assert.equal(vscode.window.activeTextEditor.selection.active.line, 3);
+  const routeEditor = vscode.window.activeTextEditor;
+  await routeEditor.edit(edit => edit.replace(new vscode.Range(1, 0, 1, routeEditor.document.lineAt(1).text.length), '@RequestMapping("/changed/users")'));
+  routeEditor.selection = new vscode.Selection(0, 0, 0, 0);
+  await selectRoute("GET /changed/users/42", "GET /changed/users/{id}");
+  await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
   await vscode.commands.executeCommand("starttool.open");
   // The activity bar icon is the main entry to Git Log, which opens in the bottom
   // panel tab by default. Making the entry view visible is what a click on that
@@ -246,6 +306,6 @@ public class ZenithRuleController {
     childProcess.spawn = realSpawn;
   }
   console.log(
-    "STARTTOOL_HOST_TEST_PASSED: CodeLens run/edit actions, current-file toolbar, native terminal tasks, deduplication, native Node debugger, breakpoint, stack, scopes, variables, panels, process termination, port release, Copy Reference and the Git Log panel tab",
+    "STARTTOOL_HOST_TEST_PASSED: CodeLens run/edit actions, current-file toolbar, native terminal tasks, deduplication, native Node debugger, breakpoint, stack, scopes, variables, panels, process termination, port release, Copy Reference, route search with unsaved edits and the Git Log panel tab",
   );
 };

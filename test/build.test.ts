@@ -495,6 +495,7 @@ test("every contributed command in package.json is registered in extension sourc
   const pkg = JSON.parse(await fs.readFile(path.resolve("package.json"), "utf8"));
   const srcFiles = [
     "src/extension.ts",
+    "src/routeSearchCommand.ts",
     "src/starttoolExtension.ts",
     "src/gitJetLogExtension.ts",
     "src/provider/gitBlameProvider.ts",

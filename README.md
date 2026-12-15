@@ -2,7 +2,7 @@
 
 <p align="center"><img src="media/icon.png" alt="IDEA-tool-for-vscode" width="128"></p>
 
-在 VS Code 中提供 IntelliJ IDEA 风格的**运行 / 调试 / 构建**体验，并集成 JetBrains 风格的 **Git Log 提交图谱、Git Blame 与 Commit 工具窗口**。整合自 `vscode-starttool` 与 `vscode-gittool`，使用标准 VS Code 扩展 API 实现，支持多根工作区，仅在受信任的工作区运行。
+在 VS Code 中提供 IntelliJ IDEA 风格的**运行 / 调试 / 构建**体验，并集成 **接口路由检索**与 JetBrains 风格的 **Git Log 提交图谱、Git Blame 与 Commit 工具窗口**。整合自 `vscode-starttool` 与 `vscode-gittool`，使用标准 VS Code 扩展 API 实现，支持多根工作区，仅在受信任的工作区运行。
 
 - 发布者：`Moxiao`（VS Code Marketplace）
 - 扩展 ID：`Moxiao.idea-tool-for-vscode`
@@ -48,6 +48,15 @@
 - 支持多语言：Java / Kotlin / Scala（包名 + 嵌套类型 + `#成员`）、Go（module + 包路径，含 `(*Type).Method` 指针接收者）、Rust（`crate::` 或 crate 名）、Python（模块路径）、C#、PHP、Ruby，以及 TypeScript / JavaScript / Vue 等语言（工作区相对文件路径 + `#符号`）。
 - 光标位于符号引用（方法调用、类型使用等）上时会自动解析到定义处；未安装对应语言服务时，Java / Kotlin 会退化为轻量文本解析，仍可复制所在类与方法。
 
+### 接口路由检索
+
+- 按 `⌥⌘⇧F`（Windows / Linux `Ctrl+Alt+Shift+F`），或执行 **IDEA: 检索接口路由（Search Routes）**，打开路由检索窗口。`⌘⇧F` / `Ctrl+Shift+F` 继续使用 VS Code 原来的字符串搜索。
+- 将分散声明的前缀与方法路径组合后搜索，例如 Spring 的 `@RequestMapping("/api/users")` + `@GetMapping("/{id}")` 可用 `/api/users/42` 找到；支持直接粘贴 `GET https://localhost:8080/api/users/42?name=test`，自动去除主机、查询参数与片段。
+- 支持请求方法、路由片段、控制器 / 处理函数名检索；显示完整路径、请求方法、框架和源文件位置，按回车跳到路由声明行，结果右侧按钮可复制请求方法与完整路由。
+- 支持 Java / Kotlin（Spring MVC、Feign、JAX-RS）、Go（Gin / Echo、Chi、Gorilla、net/http）、TypeScript / JavaScript（NestJS、Express / Koa、Fastify、Hono、Next.js / Nuxt 文件路由）、Python（FastAPI、Flask、Django）、Rust（Axum、Actix、Rocket）的常见静态路由声明；解析跨文件路由挂载、简单字符串常量，以及 Spring context-path / NestJS 全局前缀。
+- 首次打开时建立索引，后续复用未变化文件的解析结果；搜索窗口打开期间响应源码变更，包含未保存修改。支持多根工作区，沿用 `files.exclude` 与 `search.exclude` 中启用的排除模式，默认忽略依赖与构建目录；关闭窗口后停止监听。
+- 使用轻量静态解析，无需启动服务或安装语言服务。运行时生成的路由、复杂表达式与自定义框架注册方式可能无法识别；配置类中的前缀以源码默认值为准，不读取运行时环境变量。单文件大小上限为 1 MiB，达到文件 / 结果上限时会在窗口标题提示。
+
 ### Git Log、Blame 与 Commit
 
 ![Git Log 与 Commit 工具窗口](media/screenshots/git-log-commit.jpg)
@@ -69,6 +78,7 @@
 | 调试所选配置 | `⌘⌥F9` | `Ctrl+Alt+D` |
 | 停止 / 终止进程 | `⌘F2` | `Ctrl+F2` |
 | 复制引用 | `⌥⌘⇧C` | `Ctrl+Alt+Shift+C` |
+| 检索接口路由 | `⌥⌘⇧F` | `Ctrl+Alt+Shift+F` |
 | 上一个 / 下一个更改（diff 内） | `⇧F7` / `F7`、`⇧⌥F5` / `⌥F5` | 同左 |
 
 ## 配置项
@@ -79,6 +89,8 @@
 | `starttool.gutterIcons` | `true` | 显示入口 CodeLens |
 | `starttool.python` | `"python3"` | 运行 Python 使用的解释器路径 |
 | `starttool.toolchainPaths` | `{}` | 全局自定义工具链路径 |
+| `starttool.routeSearch.maxFiles` | `20000` | 路由检索最多索引的文件数 |
+| `starttool.routeSearch.maxResults` | `200` | 路由检索最多显示的结果数 |
 | `gitJetLog.pageSize` | `200` | Git Log 每次加载提交数 |
 | `gitJetLog.autoRefresh` | `true` | refs 变化自动刷新（页面可见时） |
 | `gitJetLog.openInPanel` | `true` | 在底部面板的「Git Log」标签页中展示 Git Log |

@@ -2,7 +2,7 @@
   "name": "idea-tool-for-vscode",
   "displayName": "IDEA-tool-for-vscode",
   "description": "IDEA 风格的一体化开发工具集：启动配置与入口识别（Java/Go/Rust/Python/TS/Vue/React）、工具链选择、构建与依赖窗口、IDEA 调试台，以及 Git Log 提交图谱、Git Blame 与 Commit 工具窗口。",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "publisher": "Moxiao",
   "author": {
     "name": "Moxiao"
@@ -84,6 +84,12 @@
         "command": "starttool.copyReference",
         "title": "复制引用（Copy Reference）",
         "category": "IDEA"
+      },
+      {
+        "command": "starttool.searchRoutes",
+        "title": "检索接口路由（Search Routes）",
+        "category": "IDEA",
+        "icon": "$(search)"
       },
       {
         "command": "starttool.select",
@@ -372,6 +378,11 @@
           "command": "starttool.buildRefresh",
           "when": "view == starttool.buildTree",
           "group": "navigation@1"
+        },
+        {
+          "command": "starttool.searchRoutes",
+          "when": "view == workbench.view.search",
+          "group": "navigation@10"
         }
       ]
     },
@@ -487,6 +498,12 @@
         "key": "ctrl+alt+shift+c",
         "mac": "cmd+alt+shift+c",
         "when": "editorTextFocus"
+      },
+      {
+        "command": "starttool.searchRoutes",
+        "key": "ctrl+alt+shift+f",
+        "mac": "cmd+alt+shift+f",
+        "when": "workspaceFolderCount > 0 && isWorkspaceTrusted"
       }
     ],
     "configuration": [
@@ -556,6 +573,25 @@
                 "description": "Node.js 安装目录或可执行文件的绝对路径。"
               }
             }
+          }
+        }
+      },
+      {
+        "title": "IDEA Tool · 路由检索",
+        "properties": {
+          "starttool.routeSearch.maxFiles": {
+            "type": "integer",
+            "default": 20000,
+            "minimum": 1,
+            "maximum": 100000,
+            "description": "路由检索最多索引的源文件数量；达到上限时会在检索窗口提示。"
+          },
+          "starttool.routeSearch.maxResults": {
+            "type": "integer",
+            "default": 200,
+            "minimum": 1,
+            "maximum": 2000,
+            "description": "路由检索窗口最多展示的结果数量；输入更完整的路由可缩小范围。"
           }
         }
       },
