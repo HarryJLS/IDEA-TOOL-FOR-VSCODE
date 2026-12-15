@@ -4,6 +4,7 @@ import { GitCliService } from './git/gitService';
 import { DiffNavigator } from './provider/diffNavigator';
 import { GitContentProvider } from './provider/gitContentProvider';
 import { GitLogPanel } from './panel/gitLogPanel';
+import { GitLogPanelViewProvider } from './panel/gitLogPanelView';
 import { GitLogHomeProvider } from './views/gitLogHomeView';
 import { GitCommitViewProvider } from './views/gitCommitView';
 import { GitBlameProvider } from './provider/gitBlameProvider';
@@ -11,9 +12,10 @@ import { GitBlameProvider } from './provider/gitBlameProvider';
 /**
  * 扩展入口。
  *
- * 注册命令、diff 内容与 blame 注释提供者，接管面板的创建与销毁。
- * Git 读取由面板请求或用户主动开启 blame 触发，激活阶段不做仓库 IO，
- * 因此即使装了插件也不会有后台开销。
+ * 注册命令、diff 内容与 blame 注释提供者，接管 Git Log 页面的创建与销毁。
+ * Git Log 默认展示在底部面板标签页（gitJetLog.openInPanel），也可改回编辑器标签页。
+ * Git 读取只在 Git Log 页面被打开时发生（命令、活动栏图标、Blame 跳转，或重新点开它的标签页），
+ * 激活阶段不做仓库 IO，因此即使装了插件也不会有后台开销。
  */
 export function activateGitJetLog(context: vscode.ExtensionContext): void {
   // 统一输出通道：既承载 git 命令输出，也用来记录激活日志，便于确认运行中的版本
@@ -35,8 +37,59 @@ export function activateGitJetLog(context: vscode.ExtensionContext): void {
   GitLogPanel.bindContentProvider(contentProvider);
 
   // 活动栏入口：图标不能直接绑命令，用一个空 TreeView 承接点击，
-  // 视图变为可见时自动拉起编辑器面板，达到「点图标即出面板」的效果
+  // 视图变为可见时自动打开 Git Log 页面，达到「点图标即出页面」的效果
   registerEntryView(context, output);
+
+  // 底部面板「Git Log」标签页：默认展示位置，与「终端」「IDEA 调试」并列
+  const logPanelView = new GitLogPanelViewProvider(
+    context.extensionUri,
+    output,
+    context.workspaceState,
+    async () => {
+      // 标签页被直接点开或随窗口恢复显示时，沿用上次查看的仓库，不打扰用户做选择
+      const remembered = context.workspaceState.get<string>(GitLogPanelViewProvider.lastRepoKey);
+      if (remembered && (await directoryExists(remembered))) {
+        const git = new GitCliService(remembered);
+        contentProvider.bind(git);
+        return { kind: 'repo', git, repoRoot: remembered };
+      }
+
+      const roots = await listRepositories();
+      if (roots.length === 0) return { kind: 'none' };
+      // 多个仓库又没有可沿用的选择时，交给用户通过命令或活动栏图标来选，这里不弹选择框
+      if (roots.length > 1) return { kind: 'ambiguous' };
+
+      // 数据源与内容提供者保持同一仓库，否则 diff 会读错快照
+      const git = new GitCliService(roots[0]);
+      contentProvider.bind(git);
+      return { kind: 'repo', git, repoRoot: roots[0] };
+    },
+  );
+  context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider(GitLogPanelViewProvider.viewId, logPanelView, {
+      webviewOptions: { retainContextWhenHidden: false },
+    }),
+    logPanelView,
+  );
+
+  /**
+   * 打开 Git Log：按配置选择展示位置，两种位置共用同一套页面逻辑，同一时刻只存在其中一个。
+   * @param preserveFocus 打开后是否把焦点留在代码编辑器（例如从 Blame 跳转时）
+   */
+  const openGitLog = async (
+    git: GitCliService,
+    repoRoot: string,
+    commitHash?: string,
+    commitFile?: string,
+    preserveFocus = false,
+  ): Promise<void> => {
+    const inPanel = vscode.workspace.getConfiguration('gitJetLog').get<boolean>('openInPanel', true);
+    if (inPanel) {
+      await logPanelView.show(git, repoRoot, commitHash, commitFile);
+      return;
+    }
+    await GitLogPanel.show(git, repoRoot, context.extensionUri, output, commitHash, preserveFocus, commitFile);
+  };
 
   // 左侧活动栏「Git Commit」视图：复刻 IntelliJ IDEA Commit 工具窗口，点图标直接展示
   const commitView = new GitCommitViewProvider(
@@ -62,8 +115,8 @@ export function activateGitJetLog(context: vscode.ExtensionContext): void {
     const editor = vscode.window.activeTextEditor;
     const git = new GitCliService(repoRoot);
     contentProvider.bind(git);
-    await GitLogPanel.show(git, repoRoot, context.extensionUri, output, hash, true, file);
-    // 首次创建下方分屏需要移动面板，完成后把焦点交还给上方代码。
+    await openGitLog(git, repoRoot, hash, file, true);
+    // 打开页面可能改变编辑器布局（下方分屏）或把焦点移到面板，完成后把焦点交还给原来的代码。
     if (editor && vscode.window.visibleTextEditors.includes(editor)
       && (!vscode.window.activeTextEditor || vscode.window.activeTextEditor === editor)) {
       await vscode.window.showTextDocument(editor.document, {
@@ -89,11 +142,11 @@ export function activateGitJetLog(context: vscode.ExtensionContext): void {
       // 数据源与内容提供者保持同一仓库，否则 diff 会读错快照
       const git = new GitCliService(repoRoot);
       contentProvider.bind(git);
-      await GitLogPanel.show(git, repoRoot, context.extensionUri, output);
+      await openGitLog(git, repoRoot);
     }),
   );
 
-  // 扩展卸载时关闭面板，释放 Webview 与 watcher
+  // 扩展卸载时关闭页面，释放 Webview 与 watcher
   context.subscriptions.push({ dispose: () => GitLogPanel.disposeAll() });
 }
 
@@ -105,7 +158,9 @@ export function deactivateGitJetLog(): void {
  * 注册活动栏入口视图。
  *
  * createTreeView 能拿到视图的可见性事件：用户点活动栏图标时，视图由不可见转为可见，
- * 这里顺势打开（或聚焦）编辑器区的 Git Log 面板，达到「点一下图标就出面板」的效果。
+ * 这里顺势打开（或切换到）Git Log 页面，达到「点一下图标就出页面」的效果。
+ * 侧边栏保持显示、不去收起：活动栏图标只能作为视图容器的入口，点击时侧边栏一定会先展开，
+ * 再由扩展去收起只会让侧边栏闪一下。
  * 用 try/catch 兜底：个别窗口类型（如空窗口、远程窗口初始化早期）可能不允许创建树视图。
  */
 function registerEntryView(context: vscode.ExtensionContext, output: vscode.OutputChannel): void {
@@ -122,7 +177,7 @@ function registerEntryView(context: vscode.ExtensionContext, output: vscode.Outp
     );
 
     // 首次点击图标会同时触发激活，「视图已经可见」时不会再收到可见性变化事件，
-    // 这里补一次判断，保证第一次点图标也能打开面板
+    // 这里补一次判断，保证第一次点图标也能打开页面
     if (treeView.visible) {
       setTimeout(() => void vscode.commands.executeCommand('gitJetLog.open'), 0);
     }
@@ -133,17 +188,31 @@ function registerEntryView(context: vscode.ExtensionContext, output: vscode.Outp
   }
 }
 
-/** 找出当前工作区里可用的 Git 仓库；多根工作区时让用户选择 */
-async function pickRepository(): Promise<string | undefined> {
-  const folders = vscode.workspace.workspaceFolders;
-  if (!folders || folders.length === 0) return undefined;
+/** 目录是否仍然存在；用于确认上次查看的仓库还可以直接恢复 */
+async function directoryExists(dir: string): Promise<boolean> {
+  try {
+    await vscode.workspace.fs.stat(vscode.Uri.file(dir));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 找出当前工作区里的全部 Git 仓库根目录；多个文件夹同属一个仓库时只算一个 */
+async function listRepositories(): Promise<string[]> {
+  const folders = vscode.workspace.workspaceFolders ?? [];
 
   const roots: string[] = [];
   for (const folder of folders) {
     const root = await resolveGitRoot(folder.uri.fsPath);
     if (root && !roots.includes(root)) roots.push(root);
   }
+  return roots;
+}
 
+/** 找出当前工作区里可用的 Git 仓库；多根工作区时让用户选择 */
+async function pickRepository(): Promise<string | undefined> {
+  const roots = await listRepositories();
   if (roots.length === 0) return undefined;
   if (roots.length === 1) return roots[0];
 

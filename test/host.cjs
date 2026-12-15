@@ -221,7 +221,31 @@ public class ZenithRuleController {
     "com.zhongan.castle.zeus.ops.api.controller.ZenithRuleController#bindChatId",
   );
   await vscode.commands.executeCommand("starttool.open");
+  // The activity bar icon is the main entry to Git Log, which opens in the bottom
+  // panel tab by default. Making the entry view visible is what a click on that
+  // icon does: it must load the Git Log panel tab. The smoke test shares the
+  // extension host process with the extension, so record the git child processes
+  // it starts.
+  const childProcess = require("node:child_process");
+  const realSpawn = childProcess.spawn;
+  const repoRoot = await fs.realpath(root);
+  const gitLogReads = [];
+  childProcess.spawn = function (command, args, options) {
+    if (command === "git" && options && options.cwd === repoRoot && args.includes("log")) {
+      gitLogReads.push(args);
+    }
+    return realSpawn.apply(this, arguments);
+  };
+  try {
+    await vscode.commands.executeCommand("gitJetLog.home.focus");
+    await until(
+      () => gitLogReads.length > 0,
+      "the activity bar icon did not load the Git Log panel tab",
+    );
+  } finally {
+    childProcess.spawn = realSpawn;
+  }
   console.log(
-    "STARTTOOL_HOST_TEST_PASSED: CodeLens run/edit actions, current-file toolbar, native terminal tasks, deduplication, native Node debugger, breakpoint, stack, scopes, variables, panels, process termination, port release and Copy Reference",
+    "STARTTOOL_HOST_TEST_PASSED: CodeLens run/edit actions, current-file toolbar, native terminal tasks, deduplication, native Node debugger, breakpoint, stack, scopes, variables, panels, process termination, port release, Copy Reference and the Git Log panel tab",
   );
 };

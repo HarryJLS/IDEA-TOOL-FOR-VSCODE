@@ -1,11 +1,25 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
 (async () => {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "starttool-host-"));
   const fixture = path.join(temp, "workspace");
   await fs.mkdir(fixture);
+  // Git Log 冒烟测试需要一个带提交的仓库；禁用钩子与签名，避免受本机全局 Git 配置影响
+  const git = (args) =>
+    execFileSync(
+      "git",
+      ["-c", `core.hooksPath=${path.join(temp, "no-hooks")}`, ...args],
+      { cwd: fixture, stdio: "ignore" },
+    );
+  git(["init", "-q"]);
+  git([
+    "-c", "user.name=smoke",
+    "-c", "user.email=smoke@example.test",
+    "-c", "commit.gpgsign=false",
+    "commit", "-q", "--allow-empty", "-m", "init",
+  ]);
   await fs.writeFile(
     path.join(fixture, "package.json"),
     JSON.stringify({ name: "smoke", scripts: { start: "node server.js" } }),

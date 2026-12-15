@@ -10,8 +10,16 @@ export function getNonce(): string {
  * 生成 Webview 的 HTML 骨架。
  * 三栏结构全部由固定 DOM 承载，前端只更新可变区域，
  * 避免整页重排导致的渲染开销。
+ *
+ * placement 标明页面的展示位置：底部面板中的页面会带上 in-panel 标记，
+ * 样式据此跟随面板背景，并在宽度不足时改为纵向堆叠。
  */
-export function buildHtml(webview: vscode.Webview, extensionUri: vscode.Uri, nonce: string): string {
+export function buildHtml(
+  webview: vscode.Webview,
+  extensionUri: vscode.Uri,
+  nonce: string,
+  placement: 'editor' | 'panel' = 'editor',
+): string {
   const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'media', 'style.css'));
   const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'dist', 'webview', 'main.js'));
 
@@ -21,6 +29,7 @@ export function buildHtml(webview: vscode.Webview, extensionUri: vscode.Uri, non
     `script-src 'nonce-${nonce}'`,
     `img-src ${webview.cspSource} data:`,
   ].join('; ');
+  const bodyClass = placement === 'panel' ? ' class="in-panel"' : '';
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -30,7 +39,7 @@ export function buildHtml(webview: vscode.Webview, extensionUri: vscode.Uri, non
 <link rel="stylesheet" href="${styleUri}" />
 <title>Git Log</title>
 </head>
-<body>
+<body${bodyClass}>
 <div id="app">
   <aside class="pane sidebar" id="sidebar">
     <div class="pane-head">

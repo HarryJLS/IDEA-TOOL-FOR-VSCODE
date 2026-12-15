@@ -634,18 +634,18 @@ function setupSplitters(): void {
 
       const gutter = splitter.dataset.gutter;
       const startX = ev.clientX;
-      const cols = getComputedStyle(app).gridTemplateColumns.split(' ').map((v) => parseFloat(v));
-      const startSidebar = cols[0] || 240;
-      const startDetails = cols[4] || 340;
+      // 左右两栏的宽度保存在 CSS 变量里，列模板始终由样式表决定：
+      // 这样页面变窄时，样式表可以把三栏整体切换成纵向布局，不会被拖动留下的行内样式覆盖
+      const styles = getComputedStyle(app);
+      const startSidebar = parseFloat(styles.getPropertyValue('--sidebar-w')) || 240;
+      const startDetails = parseFloat(styles.getPropertyValue('--details-w')) || 340;
 
       const onMove = (e: MouseEvent): void => {
         const delta = e.clientX - startX;
         if (gutter === 'left') {
-          const w = clamp(startSidebar + delta, 150, 520);
-          app.style.gridTemplateColumns = `${w}px 3px minmax(0, 1fr) 3px ${startDetails}px`;
+          app.style.setProperty('--sidebar-w', `${clamp(startSidebar + delta, 150, 520)}px`);
         } else {
-          const w = clamp(startDetails - delta, 220, 720);
-          app.style.gridTemplateColumns = `${startSidebar}px 3px minmax(0, 1fr) 3px ${w}px`;
+          app.style.setProperty('--details-w', `${clamp(startDetails - delta, 220, 720)}px`);
         }
       };
 

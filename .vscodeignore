@@ -4,6 +4,8 @@ test/**
 tests/**
 .vscode/**
 .github/**
+docs/**
+.omc/**
 tsconfig.json
 esbuild.js
 AGENTS.md

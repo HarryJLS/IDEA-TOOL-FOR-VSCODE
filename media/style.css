@@ -58,7 +58,8 @@ body.resizing * {
 
 #app {
   display: grid;
-  grid-template-columns: 240px 3px minmax(0, 1fr) 3px 340px;
+  /* 左右两栏的宽度由分隔条拖动改写；列模板只在这里定义，页面变窄时才能整体切换成纵向布局 */
+  grid-template-columns: var(--sidebar-w, 240px) 3px minmax(0, 1fr) 3px var(--details-w, 340px);
   height: 100vh;
   overflow: hidden;
 }
@@ -614,4 +615,49 @@ body.vscode-light .chip.remote { background: #eadffc; color: #644294; }
 
 .splitter:hover {
   background: var(--accent);
+}
+
+/* ===== 底部面板模式 ===== */
+
+/*
+ * 面板中的页面跟随面板背景（部分主题为半透明），与相邻的「终端」等标签页保持一致。
+ * 面板背景只由 body 绘制一层：根元素与左右两栏不再叠加，否则半透明时会比周围的面板区域显得更不透明。
+ */
+html:has(body.in-panel) {
+  background: transparent;
+}
+
+body.in-panel {
+  --bg: var(--vscode-panel-background, var(--vscode-editor-background, #1e1f22));
+  --side-bg: transparent;
+}
+
+/*
+ * 面板被移到窗口左、右两侧时宽度有限，三栏横向排布会把提交列表挤没：
+ * 改为纵向堆叠（分支 / 提交 / 文件变更），横向拖动条随之隐藏。
+ * 这些规则只在面板模式（body.in-panel）下生效，编辑器标签页模式保持原有的三栏排布。
+ */
+@media (max-width: 800px) {
+  body.in-panel #app {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 28%) minmax(0, 1fr) minmax(0, 30%);
+  }
+
+  body.in-panel .splitter {
+    display: none;
+  }
+
+  /* 分隔条隐藏后用内描边保持提交列表与上下两栏之间的界线 */
+  body.in-panel .log {
+    box-shadow: inset 0 1px 0 var(--border), inset 0 -1px 0 var(--border);
+  }
+
+  /* 隐藏日期列并收窄作者列，把宽度让给提交信息 */
+  body.in-panel .row {
+    grid-template-columns: auto minmax(0, 1fr) 76px;
+  }
+
+  body.in-panel .row .date {
+    display: none;
+  }
 }

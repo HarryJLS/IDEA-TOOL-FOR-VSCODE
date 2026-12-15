@@ -5,12 +5,14 @@
 `IDEA-tool-for-vscode` 将两套独立功能整合进同一个 VS Code 扩展，发布者 `Moxiao`，扩展 ID `Moxiao.idea-tool-for-vscode`：
 
 - **IDEA 启动/调试/构建**（源自 `vscode-starttool`）：配置管理、多语言入口识别、工具链选择、运行/调试启动、IDEA 调试台、构建与依赖窗口。
-- **Git Log / Blame / Commit**（源自 `vscode-gittool`）：JetBrains 风格 Git Log 三栏图谱、Git Blame 行内注释与提交联动、Commit 工具窗口。
+- **Git Log / Blame / Commit**（源自 `vscode-gittool`）：JetBrains 风格 Git Log 三栏图谱（默认展示在底部面板标签页，可配置为编辑器标签页）、Git Blame 行内注释与提交联动、Commit 工具窗口。
 - 两套功能使用独立命名空间 `starttool.*` 与 `gitJetLog.*`，共享扩展入口、构建产物目录 `dist/` 与 `media/` 静态资源目录。
 
 ## 整体架构与数据流
 
-`src/extension.ts` 是统一入口：调用 `activateGitJetLog(context)` 和 `activateStarttool(context)`，卸载时调用 `deactivateGitJetLog()`。IDEA 启动功能在未受信任工作区中延迟到信任授予后再初始化；Git 功能只注册命令与 Provider，仅在用户打开面板或开启 Blame 时读取仓库。
+`src/extension.ts` 是统一入口：调用 `activateGitJetLog(context)` 和 `activateStarttool(context)`，卸载时调用 `deactivateGitJetLog()`。IDEA 启动功能在未受信任工作区中延迟到信任授予后再初始化；Git 功能只注册命令与 Provider，仅在用户打开 Git Log 页面或开启 Blame 时读取仓库。
+
+Git Log 页面逻辑（`GitLogPanel`）与承载它的容器解耦：同一套页面通过 `GitLogHost` 既可以开在编辑器标签页（`WebviewPanel`），也可以开在底部面板标签页（`WebviewView`，默认，由 `gitJetLog.openInPanel` 控制）。同一时刻只存在一个 Git Log 页面，两种位置之间切换时会先结束另一个位置上的页面。
 
 ### 目录结构
 
@@ -23,7 +25,7 @@ src/
   buildModel.ts / buildRunner.ts / buildView.ts
   configPanel.ts / debugPanel.ts / debugger.ts / runWidget.ts / ideaSdk.ts / javaSdk.ts
   git/                       Git CLI 封装、日志解析、图谱布局、分支、文件树、diff、blame、commit
-  panel/                     Git Log Webview 面板（gitLogPanel.ts、html.ts）
+  panel/                     Git Log Webview 页面（gitLogPanel.ts 页面逻辑与编辑器标签页宿主、gitLogPanelView.ts 底部面板标签页宿主、html.ts）
   provider/                  GitContentProvider、DiffNavigator、GitBlameProvider
   views/                     Git Log 入口视图、Commit 工具窗口提供者与 HTML
   webview/                   Git Webview 前端源码（main.ts、commitMain.ts 等）
@@ -31,7 +33,7 @@ src/
 media/
   *.js / *.svg / icon.png    starttool Webview 脚本与图标
   style.css / commit.css     Git Webview 样式
-  git-log.svg / git-commit.svg  活动栏图标
+  git-log.svg / git-commit.svg  活动栏图标（git-log.svg 同时用作面板标签页图标）
   screenshots/               README 功能截图
 test/                        启动/构建/Git 无宿主单元测试（*.test.ts）与扩展宿主冒烟测试
 tests/                       Git 功能回归测试（node:test，加载 src 源码）

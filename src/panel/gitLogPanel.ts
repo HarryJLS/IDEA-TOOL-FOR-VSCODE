@@ -46,19 +46,95 @@ interface DiffSessionState {
 }
 
 /**
- * Git Log 面板：三栏 Webview 的唯一宿主。
+ * Git Log 页面的承载容器。
+ *
+ * 同一套三栏页面有两个展示位置：编辑器标签页（WebviewPanel）和底部面板标签页（WebviewView）。
+ * 页面逻辑只依赖这里的能力，不关心自己被放在哪里；底部面板中的页面会被销毁重建，
+ * 因此这里的监听都以「订阅方存活」为准，而不是绑定到某一次页面实例。
+ */
+export interface GitLogHost {
+  /** 展示位置：编辑器标签页或底部面板 */
+  readonly placement: 'editor' | 'panel';
+  /** 页面所在的编辑器列；底部面板不占用编辑组，返回 undefined */
+  readonly viewColumn: vscode.ViewColumn | undefined;
+  /** 页面当前是否可见；不可见时 Webview 上下文已释放，不应继续刷新 */
+  readonly visible: boolean;
+  /** 向页面投递消息；页面尚未创建或已被销毁时静默丢弃 */
+  post(msg: ToWebview): void;
+  /** 把页面切换到前台 */
+  reveal(preserveFocus?: boolean): void;
+  /** 页面上下文失效（切到后台，或底部面板中的页面被销毁重建）时通知，此后需等页面重新发来 ready */
+  onSuspended(listener: () => void): vscode.Disposable;
+  onDidReceiveMessage(listener: (msg: FromWebview) => void): vscode.Disposable;
+  /** 页面被彻底关闭、不会再恢复时通知 */
+  onClosed(listener: () => void): vscode.Disposable;
+  /** 关闭页面；之后不应再向该宿主投递消息 */
+  dispose(): void;
+}
+
+/** 编辑器标签页宿主：直接包装 WebviewPanel，标签页关闭即页面结束 */
+class EditorTabHost implements GitLogHost {
+  readonly placement = 'editor' as const;
+
+  constructor(private readonly panel: vscode.WebviewPanel) {}
+
+  get viewColumn(): vscode.ViewColumn | undefined {
+    return this.panel.viewColumn;
+  }
+
+  get visible(): boolean {
+    return this.panel.visible;
+  }
+
+  post(msg: ToWebview): void {
+    // 页面隐藏后 Webview 上下文已被销毁，postMessage 失败属于预期，静默忽略
+    void this.panel.webview.postMessage(msg).then(undefined, () => undefined);
+  }
+
+  reveal(preserveFocus?: boolean): void {
+    this.panel.reveal(undefined, preserveFocus);
+  }
+
+  onSuspended(listener: () => void): vscode.Disposable {
+    return this.panel.onDidChangeViewState((e) => {
+      if (!e.webviewPanel.visible) listener();
+    });
+  }
+
+  onDidReceiveMessage(listener: (msg: FromWebview) => void): vscode.Disposable {
+    return this.panel.webview.onDidReceiveMessage((msg: FromWebview) => listener(msg));
+  }
+
+  onClosed(listener: () => void): vscode.Disposable {
+    return this.panel.onDidDispose(() => listener());
+  }
+
+  dispose(): void {
+    this.panel.dispose();
+  }
+}
+
+/**
+ * Git Log 页面逻辑：加载分页、分支操作、diff 导航与自动刷新。
+ * 页面本身开在编辑器标签页还是底部面板标签页，由 GitLogHost 决定。
  *
  * 生命周期与低资源策略：
- * - 全局单例，重复打开只做 reveal；
- * - retainContextWhenHidden=false，面板切走后 Webview 上下文直接销毁，
- *   这是整个插件内存占用最大的一块，必须让它随面板一起释放；
- * - 所有 git 调用都在面板侧串行发起，前端只负责渲染，不持有连接。
+ * - 全局单例，同一时刻只有一个 Git Log 页面，重复打开只做切换；
+ * - retainContextWhenHidden=false，页面切走后 Webview 上下文直接销毁，
+ *   这是整个插件内存占用最大的一块，必须让它随页面一起释放；
+ * - 所有 git 调用都在扩展侧串行发起，前端只负责渲染，不持有连接。
  */
 export class GitLogPanel {
-  private static current: GitLogPanel | undefined;
+  /** 当前唯一的 Git Log 页面逻辑 */
+  private static active: GitLogPanel | undefined;
   private static navigator: DiffNavigator | undefined;
   private static contentProvider: GitContentProvider | undefined;
   private static onDidMutateRepo: ((repoRoot: string) => void) | undefined;
+
+  /** 当前唯一的 Git Log 页面逻辑；尚未打开任何页面时为 undefined */
+  static get current(): GitLogPanel | undefined {
+    return GitLogPanel.active;
+  }
 
   private readonly disposables: vscode.Disposable[] = [];
   private readonly sessions = new Map<string, LogSession>();
@@ -75,13 +151,16 @@ export class GitLogPanel {
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   private disposed = false;
   private webviewReady = false;
+  /** 页面不在前台期间仓库发生过变化，旧的分页缓存可能与历史对不上，页面重新就绪时需要清掉 */
+  private stale = false;
   private pendingCommit: { hash: string; file?: string } | undefined;
   private navigationSeq = 0;
 
   private constructor(
-    private readonly panel: vscode.WebviewPanel,
+    private readonly host: GitLogHost,
     private readonly git: IGitService,
-    private readonly repoRoot: string,
+    /** 该页面当前展示的仓库根目录 */
+    readonly repoRoot: string,
     /** 与扩展共用的输出通道，pull/push 的详细结果写这里而不是打断用户 */
     private readonly output: vscode.OutputChannel,
   ) {
@@ -89,12 +168,14 @@ export class GitLogPanel {
     this.pageSize = Math.max(50, cfg.get<number>('pageSize', 200));
     this.autoRefresh = cfg.get<boolean>('autoRefresh', true);
 
-    // localResourceRoots 已在 createWebviewPanel 时随 options 一并设置，这里无需重复配置
     this.registerEvents();
     if (this.autoRefresh) this.setupWatcher();
   }
 
-  /** 打开（或复用）面板 */
+  /**
+   * 在编辑器标签页中打开（或复用）Git Log；底部面板标签页中的展示由 GitLogPanelViewProvider 负责。
+   * 同一时刻只保留一个 Git Log 页面：页面若已开在底部面板，先结束那边的页面逻辑再在这里新开。
+   */
   static async show(
     git: IGitService,
     repoRoot: string,
@@ -106,19 +187,14 @@ export class GitLogPanel {
   ): Promise<void> {
     const existing = GitLogPanel.current;
     if (existing) {
-      if (existing.repoRoot === repoRoot) {
-        if (commitHash) {
-          existing.pendingCommit = { hash: commitHash, file: commitFile };
-          existing.navigationSeq++;
-          existing.requestSeq++;
-          existing.loadingMore = false;
-        }
-        existing.panel.reveal(undefined, preserveFocus);
-        if (commitHash && existing.webviewReady) await existing.revealPendingCommit();
+      if (existing.host.placement === 'editor' && existing.repoRoot === repoRoot) {
+        existing.host.reveal(preserveFocus);
+        if (commitHash) await existing.revealCommit(commitHash, commitFile);
         return;
       }
-      // 换了仓库，旧面板的数据已经无意义；dispose 会经 onDidDispose 走到 close 完成清理
-      existing.panel.dispose();
+      // 换了仓库或展示位置，旧页面的数据已经无意义；编辑器标签页关闭时会经 onClosed 走到 close 完成清理
+      if (existing.host.placement === 'editor') existing.host.dispose();
+      else existing.close();
     }
 
     const panel = vscode.window.createWebviewPanel(
@@ -136,10 +212,9 @@ export class GitLogPanel {
       },
     );
 
-    const instance = new GitLogPanel(panel, git, repoRoot, output);
-    instance.pendingCommit = commitHash ? { hash: commitHash, file: commitFile } : undefined;
+    // 在新建的编辑器标签页上建立页面逻辑，并登记为当前唯一的 Git Log 页面
+    const instance = GitLogPanel.open(new EditorTabHost(panel), git, repoRoot, output, commitHash, commitFile);
     panel.webview.html = buildHtml(panel.webview, extensionUri, getNonce());
-    GitLogPanel.current = instance;
 
     const inBelowGroup = vscode.workspace
       .getConfiguration('gitJetLog')
@@ -147,6 +222,50 @@ export class GitLogPanel {
     if (inBelowGroup) {
       await movePanelToBelowGroup(panel);
     }
+  }
+
+  /**
+   * 在给定宿主上建立 Git Log 页面逻辑，并登记为当前唯一的 Git Log 页面。
+   * 页面尚未就绪时不会立即加载，等它发来 ready 后自行初始化。
+   */
+  static open(
+    host: GitLogHost,
+    git: IGitService,
+    repoRoot: string,
+    output: vscode.OutputChannel,
+    commitHash?: string,
+    commitFile?: string,
+  ): GitLogPanel {
+    const instance = new GitLogPanel(host, git, repoRoot, output);
+    instance.pendingCommit = commitHash ? { hash: commitHash, file: commitFile } : undefined;
+    GitLogPanel.active = instance;
+    return instance;
+  }
+
+  /**
+   * 准备在给定宿主上展示某个仓库的 Git Log，同一时刻只保留一个页面。
+   * 返回该宿主上可直接复用的页面逻辑；返回 undefined 表示需要重新 open，
+   * 且此前的页面（开在别的位置，或展示的是别的仓库）已被结束。
+   */
+  static select(host: GitLogHost, repoRoot: string): GitLogPanel | undefined {
+    const current = GitLogPanel.active;
+    if (!current) return undefined;
+
+    if (current.host !== host) {
+      // 页面开在另一个位置（编辑器标签页）：连同标签页一起关闭，关闭时会自动结束页面逻辑
+      current.host.dispose();
+      return undefined;
+    }
+    if (current.repoRoot === repoRoot) return current;
+
+    // 换了仓库，旧页面的分页与图谱状态已无意义；承载它的容器保留，只结束旧的页面逻辑
+    current.close();
+    return undefined;
+  }
+
+  /** 给定宿主上是否已有打开的 Git Log 页面 */
+  static isHosting(host: GitLogHost): boolean {
+    return GitLogPanel.active?.host === host;
   }
 
   /** 绑定全局跨文件 Diff 导航器，使 Git Log 提交中的 diff 支持「跨文件更改跳转 + 文件树高亮同步」 */
@@ -171,37 +290,36 @@ export class GitLogPanel {
     GitLogPanel.onDidMutateRepo = cb;
   }
 
-  /** 扩展卸载时统一清理，防止 Webview 与 watcher 泄漏 */
+  /** 扩展卸载时统一清理，防止 Webview 与 watcher 泄漏；宿主关闭时会连带结束页面逻辑 */
   static disposeAll(): void {
-    GitLogPanel.current?.panel.dispose();
+    GitLogPanel.current?.host.dispose();
   }
 
-  /** Commit 视图执行提交/回滚/储藏后，若对应仓库的 Git Log 面板正打开则同步刷新 */
+  /** Commit 视图执行提交/回滚/储藏后，若对应仓库的 Git Log 页面正打开则同步刷新 */
   static refreshIfOpen(repoRoot: string): void {
     const current = GitLogPanel.current;
     if (!current || current.disposed) return;
     if (path.resolve(current.repoRoot) !== path.resolve(repoRoot)) return;
+    // 页面不在前台时读取结果无人接收，与仓库变化触发的刷新一样先跳过，只留标记等页面重新就绪后再刷新
+    if (!current.host.visible) {
+      current.stale = true;
+      return;
+    }
     void current.refresh();
   }
 
   private registerEvents(): void {
-    this.panel.onDidChangeViewState((e) => {
-      if (!e.webviewPanel.visible) this.webviewReady = false;
-    }, null, this.disposables);
-    this.panel.webview.onDidReceiveMessage(
-      (msg: FromWebview) => {
+    this.disposables.push(
+      // 页面切到后台或被重建后旧上下文已不存在，等新页面重新发来 ready 才能继续投递定位请求
+      this.host.onSuspended(() => {
+        this.webviewReady = false;
+      }),
+      this.host.onDidReceiveMessage((msg) => {
         void this.handleMessage(msg);
-      },
-      null,
-      this.disposables,
-    );
-
-    this.panel.onDidDispose(
-      () => {
+      }),
+      this.host.onClosed(() => {
         this.close();
-      },
-      null,
-      this.disposables,
+      }),
     );
 
     if (typeof vscode.window.onDidChangeActiveTextEditor === 'function') {
@@ -220,11 +338,7 @@ export class GitLogPanel {
 
     switch (msg.type) {
       case 'ready':
-        this.webviewReady = false;
-        await this.bootstrap(this.pendingCommit?.hash ?? (this.currentRef || undefined));
-        if (this.disposed) return;
-        this.webviewReady = true;
-        await this.revealPendingCommit();
+        await this.handleWebviewReady();
         return;
       case 'setRef':
         this.pendingCommit = undefined;
@@ -250,6 +364,36 @@ export class GitLogPanel {
         await this.runBranchAction(msg.action, msg.branch);
         return;
     }
+  }
+
+  /**
+   * 页面初始化：下发分支列表与第一页提交，并完成等待中的定位请求。
+   * 页面每次重建都会重新发来 ready 并走到这里，所以前端不需要保留任何状态。
+   */
+  async handleWebviewReady(): Promise<void> {
+    this.webviewReady = false;
+    // 页面不在前台期间仓库有过变化：先丢弃旧的分页与图谱状态，再按最新历史重新加载
+    if (this.stale) {
+      this.stale = false;
+      this.sessions.clear();
+    }
+    await this.bootstrap(this.pendingCommit?.hash ?? (this.currentRef || undefined));
+    if (this.disposed) return;
+    this.webviewReady = true;
+    await this.revealPendingCommit();
+  }
+
+  /**
+   * 请求定位到某个提交（例如来自 Blame）：页面已就绪时立即定位，
+   * 否则只记录请求，待页面初始化后自动完成。
+   */
+  async revealCommit(hash: string, file?: string): Promise<void> {
+    this.pendingCommit = { hash, file };
+    // 使更早的定位请求与仍在途的分页加载全部过期，防止旧响应覆盖本次定位
+    this.navigationSeq++;
+    this.requestSeq++;
+    this.loadingMore = false;
+    if (this.webviewReady) await this.revealPendingCommit();
   }
 
   /** 已加载的提交直接定位；较早或其他分支的提交按该 hash 加载一页历史。 */
@@ -598,7 +742,7 @@ export class GitLogPanel {
 
   /**
    * 真正打开 diff。
-   * 固定放到面板之外的编辑组（上下分屏时就是上方），否则会把 Git Log 面板顶掉。
+   * 页面开在编辑器区时固定放到页面之外的编辑组（上下分屏时就是上方），否则会把 Git Log 页面顶掉。
    */
   private async openDiffFor(file: string, oldPath?: string): Promise<OpenedDiffInfo | undefined> {
     const state = this.diffState;
@@ -633,11 +777,14 @@ export class GitLogPanel {
     };
   }
 
-  /** 面板所在列之外的那一列；上下分屏时通常就是上方的编辑区 */
+  /**
+   * 打开 diff 的目标编辑组：页面所在列之外的那一列（上下分屏时通常就是上方的编辑区）。
+   * 页面开在底部面板时不占用编辑组，直接用当前活动的编辑组。
+   */
   private diffColumn(): vscode.ViewColumn {
-    return this.panel.viewColumn === vscode.ViewColumn.One
-      ? vscode.ViewColumn.Two
-      : vscode.ViewColumn.One;
+    const column = this.host.viewColumn;
+    if (column === undefined) return vscode.ViewColumn.Active;
+    return column === vscode.ViewColumn.One ? vscode.ViewColumn.Two : vscode.ViewColumn.One;
   }
 
   /** 供 diff 标题栏按钮与快捷键调用：在当前提交内连续浏览更改，越过首尾自动切换相邻文件 */
@@ -794,7 +941,7 @@ export class GitLogPanel {
 
   /** 600ms 防抖；面板不可见时完全跳过，保证空闲 CPU 占用接近 0 */
   private scheduleRefresh(): void {
-    if (this.disposed || !this.panel.visible) return;
+    if (this.disposed || !this.host.visible) return;
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
@@ -804,19 +951,22 @@ export class GitLogPanel {
 
   private post(msg: ToWebview): void {
     if (this.disposed) return;
-    // 面板隐藏后 Webview 上下文已被销毁，postMessage 失败属于预期，静默忽略
-    void this.panel.webview.postMessage(msg).then(undefined, () => undefined);
+    // 页面隐藏或尚未创建时投递会失败，由宿主静默丢弃
+    this.host.post(msg);
   }
 
   private postError(e: unknown): void {
     this.post({ type: 'error', message: e instanceof Error ? e.message : String(e) });
   }
 
-  /** 释放面板自身持有的资源；不重复 dispose panel，避免与 onDidDispose 递归 */
-  private close(): void {
+  /**
+   * 结束该页面的逻辑并释放其持有的资源（分页缓存、watcher、监听），但不关闭承载它的容器。
+   * 宿主关闭时会自动走到这里；换了仓库时也可由宿主管理方直接调用。
+   */
+  close(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (GitLogPanel.current === this) GitLogPanel.current = undefined;
+    if (GitLogPanel.active === this) GitLogPanel.active = undefined;
 
     if (this.refreshTimer) {
       clearTimeout(this.refreshTimer);

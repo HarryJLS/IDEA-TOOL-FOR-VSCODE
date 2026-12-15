@@ -52,9 +52,11 @@
 
 ![Git Log 与 Commit 工具窗口](media/screenshots/git-log-commit.jpg)
 
-- **Git Log 三栏视图**：左侧分支树（HEAD / Local / Remote 与 ahead/behind）、中间提交列表 + 自研 lane 布局提交图谱、右侧文件变更树；点击文件使用 VS Code 原生 diff 对比，支持跨文件连续导航。
-- **低资源设计**：Webview 单例、`retainContextWhenHidden: false`、虚拟滚动、纯 `git` CLI 子进程、`--max-count` 分页、命令串行队列、`.git` watcher 防抖、不可见时不刷新。
-- **Git Blame**：在代码区或行号右键开启/关闭，行首显示日期与作者并按日期着色；点击注释或悬浮链接联动下方 Git Log 高亮提交与文件，未保存修改显示为「尚未提交」。
+*上图为编辑器标签页模式（`gitJetLog.openInPanel` 设为 `false` 时的样子）；默认的底部面板标签页模式尚未配图。*
+
+- **Git Log 三栏视图**：默认开在底部面板的 **Git Log** 标签页中（与「终端」「IDEA 调试」并列），不占用编辑器标签页；点击活动栏的 Git Log 图标、执行 **IDEA Git: 打开 Git Log 面板** 或直接点开该标签页即可查看。多根工作区下，点开标签页会沿用上次查看的仓库；要切换仓库，点击活动栏图标或执行该命令。左侧分支树（HEAD / Local / Remote 与 ahead/behind）、中间提交列表 + 自研 lane 布局提交图谱、右侧文件变更树；点击文件使用 VS Code 原生 diff 对比，支持跨文件连续导航。将 `gitJetLog.openInPanel` 设为 `false` 可改回在编辑器标签页中打开。
+- **低资源设计**：Webview 单例、`retainContextWhenHidden: false`（切到别的标签页即释放页面内存，切回自动恢复）、虚拟滚动、纯 `git` CLI 子进程、`--max-count` 分页、命令串行队列、`.git` watcher 防抖、不可见时不刷新。
+- **Git Blame**：在代码区或行号右键开启/关闭，行首显示日期与作者并按日期着色；点击注释或悬浮链接联动 Git Log 高亮提交与文件，未保存修改显示为「尚未提交」。
 - **Commit 工具窗口**：活动栏 **Git Commit** 视图复刻 IDEA Commit 面板：勾选文件变更、提交消息历史、Amend、Commit and Push、回滚、Stash、按目录分组、双击打开 diff 或源文件。
 - 分支操作、fetch / pull / push（写操作前确认）、refs 变化自动刷新、持久化提交草稿。
 
@@ -78,8 +80,9 @@
 | `starttool.python` | `"python3"` | 运行 Python 使用的解释器路径 |
 | `starttool.toolchainPaths` | `{}` | 全局自定义工具链路径 |
 | `gitJetLog.pageSize` | `200` | Git Log 每次加载提交数 |
-| `gitJetLog.autoRefresh` | `true` | refs 变化自动刷新（面板可见时） |
-| `gitJetLog.openInBelowGroup` | `true` | 在下方编辑器组打开 Git Log |
+| `gitJetLog.autoRefresh` | `true` | refs 变化自动刷新（页面可见时） |
+| `gitJetLog.openInPanel` | `true` | 在底部面板的「Git Log」标签页中展示 Git Log |
+| `gitJetLog.openInBelowGroup` | `true` | 仅在编辑器标签页中打开 Git Log 时生效：放入下方编辑器组形成上下分屏 |
 | `gitJetLog.commitDoubleClickAction` | `diff` | Commit 视图双击文件动作 |
 | `gitJetLog.reuseDiffTab` | `true` | 自动关闭之前打开的 diff 标签页 |
 
