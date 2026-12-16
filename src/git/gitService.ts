@@ -13,6 +13,10 @@ export interface GitRunOptions {
   maxBytes?: number;
   /** 为 true 时在 stdout 中检测到 NUL 字节即判定为二进制，立即终止进程并抛出 GitBinaryError */
   rejectBinary?: boolean;
+  /** 取消信号：触发后立即终止子进程并抛出 GitCancelledError，用于让被新请求取代的检索不再占用队列 */
+  signal?: AbortSignal;
+  /** 执行通道：默认通道串行执行；检索走独立通道，避免整条历史扫描期间阻塞面板的其它只读调用 */
+  lane?: 'search';
 }
 
 export interface IGitService {
@@ -46,33 +50,56 @@ export class GitOutputLimitError extends GitError {
   }
 }
 
+/** 调用方通过取消信号主动终止了命令（结果已无人需要） */
+export class GitCancelledError extends GitError {
+  constructor() {
+    super('已取消', -4);
+    this.name = 'GitCancelledError';
+  }
+}
+
 /**
  * 基于 git CLI 的实现。
  *
  * 低资源占用的关键点：
- * 1. 所有命令串行执行，避免并发拉起大量 git 进程拉高 CPU 与内存峰值；
+ * 1. 同一通道内的命令串行执行，避免并发拉起大量 git 进程拉高 CPU 与内存峰值；
+ *    检索走独立通道（lane: 'search'），不阻塞面板的其它只读调用，同一实例最多同时两个 git 进程；
  * 2. GIT_OPTIONAL_LOCKS=0，只读操作不去抢仓库锁，不影响用户正常写操作；
  * 3. 调用方通过 --max-count 分页，单次只产出固定条数，内存可控；
- * 4. 大文件/二进制预览通过 maxBytes / rejectBinary 流式早停，绝不把大文件读爆堆内存。
+ * 4. 大文件/二进制预览通过 maxBytes / rejectBinary 流式早停，绝不把大文件读爆堆内存；
+ * 5. 被新请求取代的检索通过 signal 终止子进程，过期扫描不必跑完。
  */
 export class GitCliService implements IGitService {
   /** 串行队列：上一个命令结束后才启动下一个 */
   private chain: Promise<unknown> = Promise.resolve();
+  /** 检索通道的串行队列：与默认队列互不等待 */
+  private searchChain: Promise<unknown> = Promise.resolve();
 
   constructor(readonly root: string) {}
 
   run(args: string[], input?: string, options?: GitRunOptions): Promise<string> {
-    const next = this.chain.then(() => this.exec(args, input, options));
+    // 检索走独立队列；其余调用仍走默认队列，两条队列各自串行
+    const isSearch = options?.lane === 'search';
+    const next = (isSearch ? this.searchChain : this.chain).then(() => this.exec(args, input, options));
     // 吞掉错误，保证单个命令失败不会让后续队列永久卡死
-    this.chain = next.then(
+    const settled = next.then(
       () => undefined,
       () => undefined,
     );
+    if (isSearch) this.searchChain = settled;
+    else this.chain = settled;
     return next;
   }
 
   private exec(args: string[], input?: string, options?: GitRunOptions): Promise<string> {
     return new Promise((resolve, reject) => {
+      const signal = options?.signal;
+      // 排队期间已被取消的请求不必再拉起子进程
+      if (signal?.aborted) {
+        reject(new GitCancelledError());
+        return;
+      }
+
       const child = spawn(
         'git',
         [
@@ -106,6 +133,15 @@ export class GitCliService implements IGitService {
       const maxBytes = options?.maxBytes;
       const rejectBinary = Boolean(options?.rejectBinary);
 
+      // 取消：终止子进程并丢弃已读到的输出；进程关闭后由 close 回调统一以 GitCancelledError 拒绝
+      const onAbort = (): void => {
+        if (aborted) return;
+        aborted = new GitCancelledError();
+        out.length = 0;
+        child.kill();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+
       child.stdout.on('data', (chunk: Buffer) => {
         if (aborted) return;
         if (rejectBinary && chunk.includes(0)) {
@@ -127,11 +163,15 @@ export class GitCliService implements IGitService {
         // 限制错误输出长度，避免异常场景下无限增长
         if (err.length < 8192) err += chunk.toString('utf8');
       });
-      child.on('error', reject);
+      child.on('error', (e) => {
+        signal?.removeEventListener('abort', onAbort);
+        reject(e);
+      });
       // blame --contents - 读取编辑器当前内容，包含尚未保存的修改。
       child.stdin.on('error', () => undefined);
       child.stdin.end(input);
       child.on('close', (code) => {
+        signal?.removeEventListener('abort', onAbort);
         if (aborted) {
           reject(aborted);
           return;

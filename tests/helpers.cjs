@@ -14,7 +14,8 @@ function loadSource(file, vscode) {
   vm.runInNewContext(outputFiles[0].text, {
     module, exports: module.exports,
     require: (name) => name === 'vscode' ? vscode : realRequire(name),
-    Buffer, process, URLSearchParams, setTimeout, clearTimeout,
+    // AbortController：页面逻辑用它取消被新请求取代的 git 扫描
+    Buffer, process, URLSearchParams, setTimeout, clearTimeout, AbortController,
   }, { filename });
   return module.exports;
 }

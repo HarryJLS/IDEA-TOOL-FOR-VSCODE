@@ -428,3 +428,303 @@ test('页面不在前台时仓库变化只做标记，页面重新就绪后丢�
   await waitFor(() => git.calls.length > reads, 'no refresh after the page became ready');
   assert.equal(cleared, 1, 'stale history must be discarded once the page is ready');
 });
+
+// ==================== 提交检索 ====================
+
+/** 最近一次 git log 调用的参数 */
+const lastLogCall = (git) => [...git.calls].reverse().find((args) => args[0] === 'log');
+const resetMessages = (h) => h.page.messages.filter((msg) => msg.type === 'commits' && msg.reset);
+const commitsCount = (h) => h.page.messages.filter((msg) => msg.type === 'commits').length;
+
+/** 打开面板页面并等到第一页提交加载完成 */
+async function openLoadedPage(git) {
+  const h = harness({ resolution: { kind: 'repo', git, repoRoot: git.root } });
+  h.open();
+  h.page.view.emit({ type: 'ready' });
+  await waitFor(() => h.page.messages.some((msg) => msg.type === 'commits'), 'initial load missing');
+  return h;
+}
+
+/** 分页仓库：按 --skip / --max-count 返回对应区间的提交，最后一页不足时表示到底 */
+function createPagedGit(root, count) {
+  const git = createGit(root, 'a'.repeat(40));
+  const baseRun = git.run.bind(git);
+  git.run = async (args) => {
+    if (args[0] !== 'log') return baseRun(args);
+    git.calls.push(args);
+    const num = (prefix, fallback) => {
+      const arg = args.find((a) => a.startsWith(prefix));
+      return arg ? Number(arg.slice(prefix.length)) : fallback;
+    };
+    const skip = num('--skip=', 0);
+    const max = num('--max-count=', count);
+    return Array.from(
+      { length: Math.max(0, Math.min(max, count - skip)) },
+      (_, i) => logRow(String(skip + i + 1).padStart(40, '0'), []),
+    ).join('');
+  };
+  return git;
+}
+
+test('按提交信息检索：重新加载并附带过滤参数，结果里回传生效的检索条件', async () => {
+  const git = createGit('/repos/alpha', 'a'.repeat(40));
+  const h = await openLoadedPage(git);
+
+  h.page.view.emit({ type: 'setFilter', query: '  fix(security)  ', scope: 'message' });
+  await waitFor(() => commitsCount(h) === 2, 'filtered load missing');
+
+  const args = lastLogCall(git);
+  assert.ok(args.includes('-i'), '检索应忽略大小写');
+  assert.ok(args.includes('--fixed-strings'), '检索词应按字面量匹配');
+  assert.ok(args.includes('--grep=fix(security)'), '检索词应去掉首尾空白后传入');
+  assert.ok(!args.some((arg) => arg.startsWith('--author=')));
+
+  const commits = resetMessages(h).at(-1);
+  assert.equal(commits.ref, 'main');
+  assert.equal(commits.filter.query, 'fix(security)');
+  assert.equal(commits.filter.scope, 'message');
+});
+
+test('按提交人检索使用 --author，清空检索词后恢复完整历史', async () => {
+  const git = createGit('/repos/alpha', 'a'.repeat(40));
+  const h = await openLoadedPage(git);
+
+  h.page.view.emit({ type: 'setFilter', query: 'wuchao', scope: 'author' });
+  await waitFor(() => commitsCount(h) === 2, 'author filter load missing');
+  assert.ok(lastLogCall(git).includes('--author=wuchao'));
+  assert.ok(!lastLogCall(git).some((arg) => arg.startsWith('--grep=')));
+  assert.equal(resetMessages(h).at(-1).filter.scope, 'author');
+
+  // 清空检索词（只有空白的输入同样视为不检索）
+  h.page.view.emit({ type: 'setFilter', query: '   ', scope: 'author' });
+  await waitFor(() => commitsCount(h) === 3, 'unfiltered reload missing');
+  const args = lastLogCall(git);
+  assert.ok(!args.some((arg) => arg.startsWith('--grep=') || arg.startsWith('--author=')));
+  assert.equal(resetMessages(h).at(-1).filter, null);
+});
+
+test('检索后切分支、页面重建都保留检索条件', async () => {
+  const git = createGit('/repos/alpha', 'a'.repeat(40));
+  const h = await openLoadedPage(git);
+  const filter = { query: 'fix', scope: 'message' };
+
+  h.page.view.emit({ type: 'setFilter', ...filter });
+  await waitFor(() => commitsCount(h) === 2, 'filtered load missing');
+
+  // 切换分支：条件不变，按新分支重新检索
+  h.page.view.emit({ type: 'setRef', ref: 'release' });
+  await waitFor(() => commitsCount(h) === 3, 'branch switch load missing');
+  assert.equal(resetMessages(h).at(-1).ref, 'release');
+  assert.equal(resetMessages(h).at(-1).filter.query, 'fix');
+  assert.ok(lastLogCall(git).includes('--grep=fix'));
+
+  // 切到别的标签页再切回：页面重建后仍按原条件加载，页面据此回填检索框
+  h.page.view.setVisible(false);
+  h.page.view.setVisible(true);
+  h.page.view.emit({ type: 'ready' });
+  await waitFor(() => commitsCount(h) === 4, 'rebuilt page load missing');
+  assert.equal(resetMessages(h).at(-1).ref, 'release');
+  assert.equal(resetMessages(h).at(-1).filter.query, 'fix');
+  assert.ok(lastLogCall(git).includes('--grep=fix'));
+});
+
+test('翻页请求带上当前检索条件，续取的是检索结果的下一页；条件过期的翻页作废', async () => {
+  const git = createPagedGit('/repos/alpha', 450);
+  const h = await openLoadedPage(git);
+  const filter = { query: 'fix', scope: 'message' };
+
+  h.page.view.emit({ type: 'setFilter', ...filter });
+  await waitFor(() => commitsCount(h) === 2, 'filtered load missing');
+  assert.equal(resetMessages(h).at(-1).rows.length, 200);
+  assert.equal(resetMessages(h).at(-1).hasMore, true);
+
+  h.page.view.emit({ type: 'loadMore', ref: 'main', filter });
+  await waitFor(() => commitsCount(h) === 3, 'filtered next page missing');
+  const args = lastLogCall(git);
+  assert.ok(args.includes('--skip=200'), '续取应从已加载的检索结果之后开始');
+  assert.ok(args.includes('--grep=fix'));
+  const page = h.page.messages.filter((msg) => msg.type === 'commits').at(-1);
+  assert.equal(page.reset, false);
+  assert.equal(page.filter.query, 'fix');
+  assert.equal(page.rows.length, 200);
+  assert.equal(page.rows[0].hash, String(201).padStart(40, '0'));
+
+  // 检索条件已被替换后，迟到的旧翻页请求找不到对应的分页状态，不应读取也不应下发
+  const reads = git.calls.length;
+  h.page.view.emit({ type: 'loadMore', ref: 'main', filter: null });
+  await flush();
+  assert.equal(git.calls.length, reads, 'stale paging must not read the repository');
+  assert.equal(commitsCount(h), 3);
+});
+
+test('定位提交时若目标被检索条件过滤掉，则清除检索后定位', async () => {
+  const head = 'a'.repeat(40);
+  const target = 'b'.repeat(40);
+  const git = createGit('/repos/alpha', head);
+  const h = await openLoadedPage(git);
+
+  h.page.view.emit({ type: 'setFilter', query: 'fix', scope: 'message' });
+  await waitFor(() => commitsCount(h) === 2, 'filtered load missing');
+
+  // 从 Blame 定位到一个不在检索结果里的提交
+  await h.provider.show(git, git.root, target, 'code.ts');
+  await waitFor(() => h.page.messages.some((msg) => msg.type === 'revealCommit'), 'target commit was never revealed');
+
+  const commits = resetMessages(h).at(-1);
+  assert.equal(commits.ref, target);
+  assert.equal(commits.filter, null, '定位必须清掉检索条件，否则目标提交不会出现在列表里');
+  const args = lastLogCall(git);
+  assert.ok(args.includes(target));
+  assert.ok(!args.some((arg) => arg.startsWith('--grep=')));
+  const revealed = h.page.messages.find((msg) => msg.type === 'revealCommit');
+  assert.equal(revealed.hash, target);
+  assert.equal(revealed.file, 'code.ts');
+});
+
+// ==================== 检索与列表加载的并发、取消、失败回退 ====================
+
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((r) => { resolve = r; });
+  return { promise, resolve };
+};
+
+/**
+ * 可控延迟的仓库：gate(ref, filtered) 返回 deferred 时，对应的 log 调用等它 resolve 后才返回。
+ * seen 记录每次 log 调用的 ref、是否带检索条件，以及扩展端传入的运行选项。
+ */
+function createGatedGit(root, head, gate) {
+  const git = createGit(root, head);
+  const baseRun = git.run.bind(git);
+  const seen = [];
+  git.run = async (args, input, options) => {
+    if (args[0] !== 'log') return baseRun(args);
+    git.calls.push(args);
+    const ref = args[1];
+    const filtered = args.some((a) => a.startsWith('--grep=') || a.startsWith('--author='));
+    seen.push({ ref, filtered, options });
+    const pending = gate(ref, filtered);
+    if (pending) await pending.promise;
+    return logRow(ref === 'main' ? head : ref, []);
+  };
+  git.seen = seen;
+  return git;
+}
+
+test('检索在途时切分支：新分支沿用刚提交的检索条件，过期的检索被取消', async () => {
+  const gate = deferred();
+  // 只卡住第一次检索；切分支沿用该条件后的加载必须能正常返回
+  let held = false;
+  const git = createGatedGit('/repos/alpha', 'a'.repeat(40), (ref, filtered) => {
+    if (!filtered || held) return null;
+    held = true;
+    return gate;
+  });
+  const h = await openLoadedPage(git);
+
+  h.page.view.emit({ type: 'setFilter', query: 'fix', scope: 'message' });
+  await flush();
+  assert.equal(resetMessages(h).length, 1, '检索结果尚未返回');
+
+  h.page.view.emit({ type: 'setRef', ref: 'release' });
+  await waitFor(() => resetMessages(h).length === 2, 'branch switch load missing');
+  const last = resetMessages(h).at(-1);
+  assert.equal(last.ref, 'release');
+  assert.equal(last.filter.query, 'fix', '切分支必须沿用最新提交的检索条件');
+  assert.equal(last.filter.scope, 'message');
+
+  // 被取代的检索收到取消信号；带条件的加载走检索通道
+  assert.equal(git.seen.find((call) => call.filtered).options.signal.aborted, true);
+  assert.equal(git.seen.at(-1).options.lane, 'search');
+
+  // 旧检索返回后不再下发
+  gate.resolve();
+  await flush();
+  assert.equal(resetMessages(h).length, 2);
+});
+
+test('切分支在途时提交检索：按新分支检索，分支切换不会被回退', async () => {
+  const gate = deferred();
+  const git = createGatedGit('/repos/alpha', 'a'.repeat(40), (ref, filtered) => (ref === 'release' && !filtered ? gate : null));
+  const h = await openLoadedPage(git);
+
+  h.page.view.emit({ type: 'setRef', ref: 'release' });
+  await flush();
+  h.page.view.emit({ type: 'setFilter', query: 'fix', scope: 'message' });
+  await waitFor(() => resetMessages(h).length === 2, 'filtered load missing');
+  const last = resetMessages(h).at(-1);
+  assert.equal(last.ref, 'release', '检索必须落到最新请求的分支上');
+  assert.equal(last.filter.query, 'fix');
+
+  gate.resolve();
+  await flush();
+  assert.equal(resetMessages(h).length, 2, '迟到的旧加载不应再下发');
+  assert.equal(resetMessages(h).at(-1).ref, 'release');
+});
+
+test('列表加载带取消信号；只有带检索条件的加载走检索通道', async () => {
+  const git = createGatedGit('/repos/alpha', 'a'.repeat(40), () => null);
+  const h = await openLoadedPage(git);
+
+  assert.ok(git.seen[0].options.signal, '不检索的加载也要能被取消');
+  assert.equal(git.seen[0].options.lane, undefined);
+
+  h.page.view.emit({ type: 'setFilter', query: 'fix', scope: 'message' });
+  await waitFor(() => resetMessages(h).length === 2, 'filtered load missing');
+  assert.equal(git.seen.at(-1).options.lane, 'search');
+  assert.equal(git.seen.at(-1).options.signal.aborted, false);
+
+  h.page.view.emit({ type: 'setFilter', query: '', scope: 'message' });
+  await waitFor(() => resetMessages(h).length === 3, 'unfiltered reload missing');
+  assert.equal(git.seen.at(-1).options.lane, undefined);
+});
+
+test('检索加载失败后回退到已生效的条件，后续切分支不沿用失败的检索词', async () => {
+  const git = createGit('/repos/alpha', 'a'.repeat(40));
+  const baseRun = git.run.bind(git);
+  let failNextLog = false;
+  git.run = async (args) => {
+    if (args[0] === 'log' && failNextLog) {
+      git.calls.push(args);
+      failNextLog = false;
+      throw new Error('boom');
+    }
+    return baseRun(args);
+  };
+  const h = await openLoadedPage(git);
+
+  failNextLog = true;
+  h.page.view.emit({ type: 'setFilter', query: 'fix', scope: 'message' });
+  await waitFor(() => h.page.messages.some((msg) => msg.type === 'error'), 'load failure was not reported');
+  // 错误对象来自测试上下文，扩展端按字符串化后的文案提示，内容仍是原始错误信息
+  assert.match(h.page.messages.find((msg) => msg.type === 'error').message, /boom/);
+  assert.equal(resetMessages(h).length, 1, '失败的加载不下发列表');
+
+  // 失败后切分支：沿用已生效的条件（不检索），而不是没成功的检索词
+  h.page.view.emit({ type: 'setRef', ref: 'release' });
+  await waitFor(() => resetMessages(h).length === 2, 'branch switch load missing');
+  assert.equal(resetMessages(h).at(-1).ref, 'release');
+  assert.equal(resetMessages(h).at(-1).filter, null);
+});
+
+test('仓库没有任何提交时提交检索会得到明确错误，而不是被静默丢弃', async () => {
+  const git = {
+    root: '/repos/empty',
+    calls: [],
+    async run(args) {
+      this.calls.push(args);
+      if (args[0] === 'for-each-ref') return '';
+      throw new Error(`Unexpected git command: ${args.join(' ')}`);
+    },
+  };
+  const h = harness({ resolution: { kind: 'repo', git, repoRoot: git.root } });
+  h.open();
+  h.page.view.emit({ type: 'ready' });
+  await waitFor(() => h.page.messages.some((msg) => msg.type === 'error'), 'empty repository was not reported');
+
+  h.page.view.emit({ type: 'setFilter', query: 'fix', scope: 'message' });
+  await flush();
+  const errors = h.page.messages.filter((msg) => msg.type === 'error').map((msg) => msg.message);
+  assert.ok(errors.some((message) => /尚未加载完成/.test(message)), `expected an explicit error, got ${errors.join(' | ')}`);
+  assert.equal(resetMessages(h).length, 0);
+});

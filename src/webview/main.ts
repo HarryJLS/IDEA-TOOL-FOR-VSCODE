@@ -2,13 +2,16 @@ import type {
   BranchAction,
   BranchRef,
   FileNode,
+  FilterScope,
   FromWebview,
   GitCommand,
   GraphInfo,
+  LogFilter,
   LogRow,
   ToWebview,
 } from '../types';
-import { clamp, copyText, esc, escAttr, must } from './domUtils';
+import { isFilterScope, normalizeFilter, sameFilter } from '../git/logFilter';
+import { clamp, copyText, esc, escAttr, highlight, must } from './domUtils';
 import { fileIcon, folderIconPair } from './icons';
 import { createRefIndex, refPresentationFromIndex, type RefIndex } from './refPresentation';
 
@@ -39,16 +42,22 @@ const LANE_W = 14;
 const MAX_LANES = 10;
 /** 可视区上下各多渲染的行数，减少快速滚动时的白屏 */
 const BUFFER = 8;
+/** 输入停顿多久后才发起检索：检索要扫描整条历史，等用户停手再查，避免每敲一个字符查一次 */
+const FILTER_DEBOUNCE_MS = 300;
 
 // ---------- DOM 引用 ----------
 const logViewport = must<HTMLDivElement>('log-viewport');
 const logRowsEl = must<HTMLDivElement>('log-rows');
 const logSpacer = must<HTMLDivElement>('log-spacer');
+const logEmptyEl = must<HTMLDivElement>('log-empty');
 const branchTreeEl = must<HTMLDivElement>('branch-tree');
 const fileTreeEl = must<HTMLDivElement>('file-tree');
 const commitSummaryEl = must<HTMLSpanElement>('commit-summary');
 const logTitleEl = must<HTMLSpanElement>('log-title');
 const statusEl = must<HTMLSpanElement>('status');
+const filterInput = must<HTMLInputElement>('filter-input');
+const filterScope = must<HTMLSelectElement>('filter-scope');
+const filterClear = must<HTMLButtonElement>('filter-clear');
 
 // ---------- 状态 ----------
 let branches: BranchRef[] = [];
@@ -64,6 +73,16 @@ let hasMore = false;
 let loadingMore = false;
 /** 行内容版本号：切换分支/重置列表时递增，强制虚拟列表刷新缓存 */
 let rowVersion = 0;
+/** 当前列表实际生效的检索条件，以扩展端最近一次重置消息为准 */
+let activeFilter: LogFilter | null = null;
+/** 前端最近一次向扩展端请求过（或被扩展端告知过）的检索条件，用来判断条件是否真的变了 */
+let requestedFilter: LogFilter | null = null;
+/** 当前列表内容是否对应一次已完成的加载；加载在途时不显示「没有匹配的提交」，避免把加载中误报成无结果 */
+let listSettled = true;
+/** 输入防抖计时器；有计时器说明用户还在输入 */
+let filterTimer: ReturnType<typeof setTimeout> | undefined;
+/** 输入法组字中：组字期间的中间内容不是用户想检索的词 */
+let filterComposing = false;
 
 /** 日期格式化缓存，避免滚动虚拟列表时反复构造 Date 对象 */
 const dateCache = new Map<string, string>();
@@ -73,6 +92,7 @@ const rowEls: HTMLDivElement[] = [];
 
 // ---------- 启动 ----------
 setupSplitters();
+setupFilter();
 must<HTMLButtonElement>('refresh').addEventListener('click', () => post({ type: 'refresh' }));
 
 // 左侧工具栏：刷新 / fetch / pull / push
@@ -100,8 +120,8 @@ window.addEventListener('message', (ev: MessageEvent) => {
       break;
 
     case 'commits': {
-      // 切换分支前发出的分页请求可能后到达，直接丢弃，否则会把旧分支数据拼进新列表
-      if (!msg.reset && msg.ref !== currentRef) break;
+      // 切换分支或改检索条件前发出的分页请求可能后到达，直接丢弃，否则会把旧数据拼进新列表
+      if (!msg.reset && (msg.ref !== currentRef || !sameFilter(msg.filter, activeFilter))) break;
 
       if (msg.reset) {
         currentRef = msg.ref;
@@ -115,6 +135,10 @@ window.addEventListener('message', (ev: MessageEvent) => {
         commitSummaryEl.textContent = '未选择提交';
         logTitleEl.textContent = refLabel(msg.ref);
         updateActiveBranchRow();
+        // 结果已到达，空态提示可以据此显示
+        listSettled = true;
+        // 列表换了，同步检索条件（扩展端可能代为清除了检索）；漏带字段时按不检索处理
+        adoptFilter(msg.filter ?? null);
       } else {
         rows = rows.concat(msg.rows);
       }
@@ -155,6 +179,8 @@ window.addEventListener('message', (ev: MessageEvent) => {
 
     case 'error':
       setStatus(msg.message);
+      // 刚发出的检索可能因此失败：把已请求条件回退为列表实际生效的条件，用户可以原样重试
+      requestedFilter = activeFilter;
       break;
   }
 });
@@ -187,6 +213,9 @@ new ResizeObserver(() => layoutRows()).observe(logViewport);
 function layoutRows(): void {
   const total = rows.length;
   logSpacer.style.height = `${total * ROW_H}px`;
+
+  // 检索确实无结果时给出提示；加载在途（切分支、改条件）时列表为空是正常的，不提示
+  logEmptyEl.hidden = !(total === 0 && activeFilter && listSettled);
 
   if (total === 0) {
     for (const el of rowEls) el.style.display = 'none';
@@ -238,10 +267,15 @@ function fillRow(el: HTMLDivElement, row: LogRow): void {
   // 根据父提交识别合并，避免普通提交的说明含有 Merge 时被误判；复用行时也同步清除。
   el.classList.toggle('merge', row.parents.length > 1);
   el.setAttribute('aria-selected', String(row.hash === selectedHash));
+  // 检索词只用于高亮命中片段，内容本身仍要转义
+  const query = activeFilter?.query ?? '';
+  // 命中位置不在展示字段上时（提交正文、提交人邮箱）加一个轻量标记，说明这一行为什么被检索出来
+  const bodyHit = row.matchedIn === 'body' ? '<span class="hit-note" title="检索词出现在提交正文">正文</span>' : '';
+  const emailHit = row.matchedIn === 'email' ? '<span class="hit-note" title="检索词出现在提交人邮箱">邮箱</span>' : '';
   el.innerHTML =
     `<span class="graph">${graphSvg(row.graph)}</span>` +
-    `<span class="msg">${refChips(row.refs)}<span class="subject">${esc(row.subject)}</span></span>` +
-    `<span class="author">${esc(row.author)}</span>` +
+    `<span class="msg">${refChips(row.refs)}<span class="subject">${highlight(row.subject, query)}</span>${bodyHit}</span>` +
+    `<span class="author">${highlight(row.author, query)}${emailHit}</span>` +
     `<span class="date">${fmtDate(row.date)}</span>`;
 }
 
@@ -341,6 +375,8 @@ branchTreeEl.addEventListener('click', (ev) => {
   currentRef = el.dataset.ref;
   rows = [];
   rowVersion++;
+  // 新分支的结果到达前不显示空态提示
+  listSettled = false;
   // 清空分页状态，否则空列表会让 maybeLoadMore 误判为"已到底"并立即请求下一页
   hasMore = false;
   loadingMore = false;
@@ -504,8 +540,107 @@ function maybeLoadMore(): void {
   // 距底部不足 15 行时预取下一页，滚动到底时数据已经就绪
   if (viewBottom > bottom - ROW_H * 15) {
     loadingMore = true;
-    post({ type: 'loadMore', ref: currentRef });
+    // 带上当前生效的检索条件，扩展端据此续取「检索结果」的下一页
+    post({ type: 'loadMore', ref: currentRef, filter: activeFilter });
   }
+}
+
+// ========== 提交检索 ==========
+
+function setupFilter(): void {
+  // 输入即检索，但等用户停顿后再发；输入法组字期间只有中间内容，不触发检索
+  filterInput.addEventListener('input', () => {
+    syncFilterUi();
+    if (!filterComposing) scheduleFilter();
+  });
+  filterInput.addEventListener('compositionstart', () => {
+    filterComposing = true;
+    cancelScheduledFilter();
+  });
+  filterInput.addEventListener('compositionend', () => {
+    filterComposing = false;
+    syncFilterUi();
+    scheduleFilter();
+  });
+  filterInput.addEventListener('keydown', (ev) => {
+    // 回车确认候选字属于组字过程，不能当成提交检索
+    if (ev.isComposing || ev.keyCode === 229) return;
+    if (ev.key === 'Enter') {
+      // 回车不等防抖，立即按当前输入检索
+      requestFilter();
+    } else if (ev.key === 'Escape' && filterInput.value) {
+      // Esc 清空检索并立即恢复完整历史
+      filterInput.value = '';
+      syncFilterUi();
+      requestFilter();
+    }
+  });
+  filterScope.addEventListener('change', () => {
+    syncFilterUi();
+    // 换范围后同一检索词的结果不同，立即重新检索
+    requestFilter();
+  });
+  filterClear.addEventListener('click', () => {
+    filterInput.value = '';
+    syncFilterUi();
+    // 清空后立即恢复完整历史，并把焦点留在检索框里方便继续输入
+    requestFilter();
+    filterInput.focus();
+  });
+  syncFilterUi();
+}
+
+/** 安排一次延迟检索；连续输入会不断重置计时，只有停手后的那次才会真正发出 */
+function scheduleFilter(): void {
+  cancelScheduledFilter();
+  filterTimer = setTimeout(requestFilter, FILTER_DEBOUNCE_MS);
+}
+
+function cancelScheduledFilter(): void {
+  if (filterTimer === undefined) return;
+  clearTimeout(filterTimer);
+  filterTimer = undefined;
+}
+
+/**
+ * 把检索框里的内容作为检索条件发给扩展端。
+ * 条件与上次请求一致时不重复请求：检索要扫描整条历史，重复请求没有意义。
+ */
+function requestFilter(): void {
+  cancelScheduledFilter();
+  // 规整检索词（去空白、空串视为取消检索）
+  const filter = normalizeFilter(filterInput.value, currentScope());
+  if (sameFilter(filter, requestedFilter)) return;
+  requestedFilter = filter;
+  // 结果到达前不显示空态提示
+  listSettled = false;
+  // 取消检索时也带上范围下拉框的当前值，请求内容与界面上看到的一致
+  post({ type: 'setFilter', query: filter?.query ?? '', scope: currentScope() });
+}
+
+/** 以扩展端重置消息里的检索条件为准，同步列表状态与检索框 */
+function adoptFilter(filter: LogFilter | null): void {
+  // 与前端已知条件一致，说明就是自己请求的那次，输入框里可能已有用户更新的输入，不动它
+  const changed = !sameFilter(filter, requestedFilter);
+  activeFilter = filter;
+  requestedFilter = filter;
+  // 扩展端自行改了条件（定位提交时清除了检索），或页面重建后恢复条件：回填检索框；
+  // 用户还在输入时不覆盖他的输入
+  if (!changed || filterTimer !== undefined || filterComposing) return;
+  filterInput.value = filter?.query ?? '';
+  if (filter) filterScope.value = filter.scope;
+  syncFilterUi();
+}
+
+/** 让检索框的外观与内容保持一致：占位文案随范围变化，清除按钮只在有内容时出现 */
+function syncFilterUi(): void {
+  filterInput.placeholder = currentScope() === 'author' ? '搜索提交人' : '搜索提交信息';
+  filterInput.parentElement?.classList.toggle('has-value', filterInput.value.length > 0);
+}
+
+/** 检索范围下拉框的当前值；下拉框只提供这两个选项，其他值一律按提交信息处理 */
+function currentScope(): FilterScope {
+  return isFilterScope(filterScope.value) ? filterScope.value : 'message';
 }
 
 // ========== 右侧文件树 ==========

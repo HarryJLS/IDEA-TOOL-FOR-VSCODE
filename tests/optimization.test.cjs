@@ -195,3 +195,54 @@ test('createRefIndex + refPresentationFromIndex matches refPresentation', () => 
     );
   }
 });
+
+test('GitCliService cancels on abort and keeps the search lane independent from the default queue', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jetlog-cancel-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const { GitCliService, GitCancelledError } = loadSource('src/git/gitService.ts');
+  const git = new GitCliService(root);
+  await git.run(['init', '-b', 'main']);
+  await git.run(['config', 'user.name', 'Test']);
+  await git.run(['config', 'user.email', 'test@example.com']);
+  // 屏蔽全局钩子，避免提交时触发用户机器上的其他工具
+  await git.run(['config', 'core.hooksPath', path.join(root, 'no-hooks')]);
+
+  // 足够大的文件：git log -p 生成它的完整 diff 需要明显时间，保证取消发生在命令运行期间
+  const big = Array.from({ length: 400_000 }, (_, i) => `line ${i} ${'x'.repeat(60)}`).join('\n') + '\n';
+  await fs.writeFile(path.join(root, 'big.txt'), big);
+  await git.run(['add', '.']);
+  await git.run(['commit', '-m', 'init']);
+
+  // 排队期间已取消：直接拒绝，不拉起子进程
+  await assert.rejects(
+    git.run(['log', '--oneline'], undefined, { signal: AbortSignal.abort() }),
+    (err) => err instanceof GitCancelledError,
+  );
+
+  // 运行期间取消：终止子进程并以 GitCancelledError 拒绝
+  const controller = new AbortController();
+  const running = git.run(['log', '-p', 'main'], undefined, { signal: controller.signal });
+  // 让队列里的 exec 拉起子进程（exec 在队列的微任务里启动）
+  await new Promise((resolve) => setImmediate(resolve));
+  controller.abort();
+  await assert.rejects(running, (err) => err instanceof GitCancelledError);
+
+  // 取消后队列不被卡死
+  assert.match(await git.run(['log', '--oneline']), /init/);
+
+  // 检索通道不等待默认通道：默认通道在生成大 diff 时，检索通道的短命令先完成
+  const order = [];
+  const slow = git.run(['log', '-p', 'main']).then((out) => { order.push('default'); return out; });
+  const fast = git.run(['log', '--oneline', '-n', '1'], undefined, { lane: 'search' }).then((out) => { order.push('search'); return out; });
+  await Promise.all([slow, fast]);
+  assert.deepEqual(order, ['search', 'default']);
+  assert.match(await fast, /init/);
+
+  // 同一通道内仍然串行：后发的检索命令排在先发的检索命令之后
+  const searchOrder = [];
+  const first = git.run(['log', '-p', 'main'], undefined, { lane: 'search' }).then(() => { searchOrder.push('first'); });
+  const second = git.run(['log', '--oneline'], undefined, { lane: 'search' }).then(() => { searchOrder.push('second'); });
+  await Promise.all([first, second]);
+  assert.deepEqual(searchOrder, ['first', 'second']);
+});

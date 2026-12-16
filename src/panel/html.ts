@@ -58,6 +58,17 @@ export function buildHtml(
   <section class="pane log">
     <div class="pane-head log-head">
       <span id="log-title" class="log-title">HEAD</span>
+      <span class="log-search">
+        <select id="filter-scope" class="search-scope" title="检索范围" aria-label="检索范围">
+          <option value="message">提交信息</option>
+          <option value="author">提交人</option>
+        </select>
+        <span class="search-box">
+          <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 1.5a5.5 5.5 0 1 0 3.4 9.9l3.1 3.1.9-.9-3.1-3.1A5.5 5.5 0 0 0 7 1.5zm0 1.2a4.3 4.3 0 1 1 0 8.6 4.3 4.3 0 0 1 0-8.6z"/></svg>
+          <input id="filter-input" class="search-input" type="text" placeholder="搜索提交信息" aria-label="检索提交" spellcheck="false" autocomplete="off" />
+          <button id="filter-clear" class="search-clear" type="button" title="清除检索" aria-label="清除检索">×</button>
+        </span>
+      </span>
       <span class="head-right">
         <span id="status" class="hint"></span>
         <button id="refresh" class="icon-btn" title="刷新">⟳</button>
@@ -66,6 +77,7 @@ export function buildHtml(
     <div id="log-viewport" class="scroll">
       <div id="log-spacer"></div>
       <div id="log-rows"></div>
+      <div id="log-empty" class="empty" hidden>没有匹配的提交</div>
     </div>
   </section>
   <div class="splitter" data-gutter="right" title="拖动调整宽度"></div>

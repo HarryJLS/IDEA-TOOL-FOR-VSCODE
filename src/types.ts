@@ -51,9 +51,24 @@ export interface GraphInfo {
   lines: GraphLine[];
 }
 
+/** 检索命中位置不在列表展示的字段上时，用它说明命中在哪里：提交正文或提交人邮箱 */
+export type MatchedIn = 'body' | 'email';
+
 /** 提交列表的一行 = 提交数据 + graph 布局 */
 export interface LogRow extends Commit {
   graph: GraphInfo;
+  /** 仅在检索时出现：检索词不在标题 / 作者姓名上，命中在正文或邮箱 */
+  matchedIn?: MatchedIn;
+}
+
+/** 提交列表的检索范围：提交信息或提交人 */
+export type FilterScope = 'message' | 'author';
+
+/** 提交列表的检索条件；null 表示展示完整历史 */
+export interface LogFilter {
+  /** 检索词，已去掉首尾空白 */
+  query: string;
+  scope: FilterScope;
 }
 
 /** 文件变更类型，对应 git diff-tree 的 --name-status 首字母 */
@@ -73,7 +88,8 @@ export interface FileNode {
 /** 扩展 → Webview 的消息 */
 export type ToWebview =
   | { type: 'init'; repoName: string; branches: BranchRef[]; currentRef: string }
-  | { type: 'commits'; ref: string; rows: LogRow[]; hasMore: boolean; reset: boolean }
+  /** filter 是本批提交实际生效的检索条件，页面据此丢弃过期分页并回填检索框 */
+  | { type: 'commits'; ref: string; rows: LogRow[]; hasMore: boolean; reset: boolean; filter: LogFilter | null }
   | { type: 'files'; hash: string; files: FileNode[]; fileCount: number }
   | { type: 'revealCommit'; hash: string; file?: string }
   | { type: 'selectFile'; hash: string; file: string }
@@ -97,7 +113,8 @@ export type BranchAction =
 export type FromWebview =
   | { type: 'ready' }
   | { type: 'setRef'; ref: string }
-  | { type: 'loadMore'; ref: string }
+  | { type: 'setFilter'; query: string; scope: FilterScope }
+  | { type: 'loadMore'; ref: string; filter: LogFilter | null }
   | { type: 'selectCommit'; hash: string; parents: string[] }
   | { type: 'openDiff'; hash: string; parent: string; file: string; oldPath?: string }
   | { type: 'refresh' }

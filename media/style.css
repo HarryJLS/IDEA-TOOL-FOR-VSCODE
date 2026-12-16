@@ -97,6 +97,109 @@ body.resizing * {
   justify-content: space-between;
 }
 
+/* 分支名再长也要让出空间给检索框，不能把检索框挤出标题栏 */
+.log-head .log-title {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* ===== 提交检索框 ===== */
+
+.log-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 280px;
+  min-width: 0;
+  max-width: 440px;
+}
+
+.search-scope {
+  flex: 0 0 auto;
+  height: 20px;
+  padding: 0 2px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--vscode-dropdown-foreground, var(--fg));
+  background: var(--vscode-dropdown-background, var(--side-bg));
+  border: 1px solid var(--vscode-dropdown-border, var(--border));
+  border-radius: 3px;
+  outline: none;
+  cursor: pointer;
+}
+
+.search-scope:focus-visible {
+  border-color: var(--accent);
+}
+
+.search-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.search-icon {
+  position: absolute;
+  left: 6px;
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+  color: var(--dim);
+  pointer-events: none;
+}
+
+.search-input {
+  width: 100%;
+  height: 20px;
+  padding: 0 20px 0 22px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--vscode-input-foreground, var(--fg));
+  background: var(--vscode-input-background, var(--side-bg));
+  border: 1px solid var(--vscode-input-border, var(--border));
+  border-radius: 3px;
+  outline: none;
+  user-select: text;
+}
+
+.search-input::placeholder {
+  color: var(--dim);
+}
+
+.search-input:focus {
+  border-color: var(--accent);
+}
+
+/* 清除按钮只在有内容时出现，避免空框里常驻一个无意义的 × */
+.search-clear {
+  display: none;
+  position: absolute;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 13px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.search-box.has-value .search-clear {
+  display: block;
+}
+
+.search-clear:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+
 .head-right {
   display: flex;
   align-items: center;
@@ -422,6 +525,33 @@ body.resizing * {
   color: var(--dim);
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+/* 检索命中片段：沿用编辑器查找高亮的配色，与用户在编辑器里搜索时的观感一致 */
+mark.hit {
+  background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33));
+  color: inherit;
+  border-radius: 2px;
+}
+
+.row.selected mark.hit {
+  background: var(--vscode-editor-findMatchBackground, rgba(234, 92, 0, 0.6));
+}
+
+/* 命中位置不在展示字段上时的说明标记（正文 / 邮箱），不抢高亮的风头 */
+.hit-note {
+  flex: 0 0 auto;
+  font-size: 10px;
+  line-height: 14px;
+  padding: 0 5px;
+  border-radius: 7px;
+  border: 1px solid var(--tree-guide);
+  color: var(--dim);
+}
+
+.row.selected .hit-note {
+  color: var(--selected-fg);
+  opacity: 0.75;
 }
 
 .chip {

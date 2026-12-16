@@ -4,17 +4,20 @@ import type {
   BranchAction,
   BranchRef,
   FileNode,
+  FilterScope,
   FromWebview,
   GitCommand,
+  LogFilter,
   LogRow,
   ToWebview,
 } from '../types';
 import { GraphLayout } from '../git/graphLayout';
+import { normalizeFilter } from '../git/logFilter';
 import { buildLogArgs, parseLog } from '../git/logParser';
 import { listBranches } from '../git/branches';
 import { resolveGitDir } from '../git/commit';
 import { buildFileTree, listChangedFiles } from '../git/fileTree';
-import type { IGitService } from '../git/gitService';
+import { GitCancelledError, type GitRunOptions, type IGitService } from '../git/gitService';
 import {
   beginDiffOpen,
   closeOtherDiffTabs,
@@ -142,6 +145,13 @@ export class GitLogPanel {
   private readonly autoRefresh: boolean;
 
   private currentRef = '';
+  /** 当前生效的提交检索条件；null 表示展示完整历史。切分支、刷新、页面重建后都保持不变 */
+  private filter: LogFilter | null = null;
+  /** 最近一次请求加载的 ref 与检索条件（最新意图）；并发的切分支 / 检索沿用它，不必等在途加载完成 */
+  private requestedRef = '';
+  private requestedFilter: LogFilter | null = null;
+  /** 在途的列表加载；被新请求取代或页面结束时终止它，避免过期扫描继续占用 git 队列 */
+  private pendingList: AbortController | undefined;
   /** 请求序号：快速切换分支时丢弃过期结果，防止旧响应覆盖新分支 */
   private requestSeq = 0;
   private fileSeq = 0;
@@ -346,7 +356,12 @@ export class GitLogPanel {
         await this.loadFirstPage(msg.ref);
         return;
       case 'loadMore':
-        await this.loadMore(msg.ref);
+        // 按页面当前生效的检索条件续取下一页；条件过期的请求在 loadMore 内找不到对应分页状态
+        await this.loadMore(msg.ref, msg.filter);
+        return;
+      case 'setFilter':
+        // 用户在检索框提交了新的检索条件，按条件重新加载当前分支
+        await this.setFilter(msg.query, msg.scope);
         return;
       case 'selectCommit':
         await this.loadFiles(msg.hash, msg.parents);
@@ -393,6 +408,8 @@ export class GitLogPanel {
     this.navigationSeq++;
     this.requestSeq++;
     this.loadingMore = false;
+    // 在途的列表加载结果已无人需要，终止它
+    this.cancelPendingList();
     if (this.webviewReady) await this.revealPendingCommit();
   }
 
@@ -402,14 +419,47 @@ export class GitLogPanel {
     if (!target || !this.webviewReady || this.disposed) return;
     const { hash, file } = target;
     const token = this.navigationSeq;
-    if (!this.sessions.get(this.currentRef)?.hashes.has(hash)) {
-      await this.loadFirstPage(hash);
+    const isLoaded = (): boolean =>
+      this.sessions.get(sessionKey(this.currentRef, this.filter))?.hashes.has(hash) === true;
+
+    if (!isLoaded()) {
+      // 目标不在当前列表里。检索条件会把它过滤掉，而定位是明确的导航意图，因此清除检索后按目标提交加载；
+      // 清除动作随重置消息下发给页面，由页面回填检索框
+      await this.loadFirstPage(hash, null);
     }
     if (this.disposed || token !== this.navigationSeq || this.pendingCommit !== target) return;
-    if (!this.sessions.get(this.currentRef)?.hashes.has(hash)) return;
+    if (!isLoaded()) return;
     this.pendingCommit = undefined;
     this.post({ type: 'loading', on: false });
     this.post({ type: 'revealCommit', hash, file });
+  }
+
+  /**
+   * 应用提交检索条件：按条件重新加载当前 ref 的第一页。
+   *
+   * 检索由 git 遍历整条历史完成，不受已加载分页的限制；前端只在条件变化时才发请求，
+   * 这里对每个请求都重新加载，让扩展端的状态始终只取决于最后一次请求。
+   */
+  private async setFilter(query: string, scope: FilterScope): Promise<void> {
+    // 规整检索词（去空白、空串视为取消检索）
+    const filter = normalizeFilter(query, scope);
+    this.pendingCommit = undefined;
+    this.navigationSeq++;
+    // 按最新请求的分支检索：切分支还在加载时提交检索，也要落到新分支上
+    const ref = this.requestedRef || this.currentRef;
+    if (!ref) {
+      // 页面首屏还没加载出来，检索无从执行；明确告知页面，让它允许用户原样重试
+      this.post({ type: 'error', message: '提交列表尚未加载完成，请稍后重试' });
+      return;
+    }
+    // 加载完成后由 loadFirstPage 记录生效条件并随重置消息下发给页面
+    await this.loadFirstPage(ref, filter);
+  }
+
+  /** 终止在途的列表加载（它的结果已过期，或页面已结束） */
+  private cancelPendingList(): void {
+    this.pendingList?.abort();
+    this.pendingList = undefined;
   }
 
   /** 左侧工具栏的 Git 命令；写操作先弹确认，避免误触 */
@@ -641,13 +691,23 @@ export class GitLogPanel {
     return local ? local.name : 'HEAD';
   }
 
-  /** 加载某个 ref 的第一页，并重置该 ref 的 graph 状态 */
-  private async loadFirstPage(ref: string): Promise<void> {
+  /** 加载某个 ref 在给定检索条件下的第一页，并重置该 ref 的 graph 状态；省略条件时沿用最新请求的条件 */
+  private async loadFirstPage(ref: string, filter: LogFilter | null = this.requestedFilter): Promise<void> {
     const token = ++this.requestSeq;
+    // 记录最新意图：并发的切分支 / 检索据此决定加载目标，而不是等这次加载完成
+    this.requestedRef = ref;
+    this.requestedFilter = filter;
+    // 新列表取代在途加载：终止它的 git 子进程，过期扫描不必跑完
+    this.cancelPendingList();
+    const controller = new AbortController();
+    this.pendingList = controller;
     this.post({ type: 'loading', on: true });
 
     try {
-      const commits = parseLog(await this.git.run(buildLogArgs(ref, 0, this.pageSize)));
+      const commits = parseLog(
+        await this.git.run(buildLogArgs(ref, 0, this.pageSize, filter), undefined, listRunOptions(filter, controller)),
+        filter,
+      );
       if (this.disposed || token !== this.requestSeq) return;
 
       this.fileSeq++;
@@ -658,33 +718,52 @@ export class GitLogPanel {
       const rows: LogRow[] = commits.map((c) => ({ ...c, graph: layout.add(c) }));
       const hasMore = commits.length === this.pageSize;
 
-      // Blame 可不断定位到不同 hash；旧的临时历史不再使用，避免累积缓存。
-      for (const key of this.sessions.keys()) {
-        if (key !== ref && /^[\da-f]{40,64}$/.test(key)) this.sessions.delete(key);
-      }
-      this.sessions.set(ref, { layout, loaded: commits.length, hasMore, hashes: new Set(commits.map((c) => c.hash)) });
+      // 同一时刻只有一套列表有意义：换了 ref、换了检索条件，或 Blame 不断定位到不同 hash，
+      // 旧的分页与图谱状态都不再使用，全部丢弃以免累积缓存。
+      this.sessions.clear();
+      this.sessions.set(sessionKey(ref, filter), {
+        layout,
+        loaded: commits.length,
+        hasMore,
+        hashes: new Set(commits.map((c) => c.hash)),
+      });
       this.currentRef = ref;
+      this.filter = filter;
       this.loadingMore = false;
 
-      this.post({ type: 'commits', ref, rows, hasMore, reset: true });
+      // 带上实际生效的检索条件，页面据此丢弃过期分页，并在条件被扩展端改动时回填检索框
+      this.post({ type: 'commits', ref, rows, hasMore, reset: true, filter });
     } catch (e) {
-      if (token === this.requestSeq) this.postError(e);
+      if (token === this.requestSeq) {
+        // 加载失败：最新意图回退到已生效的状态，后续切分支不会沿用一个没成功的条件
+        this.requestedRef = this.currentRef;
+        this.requestedFilter = this.filter;
+        // 被新请求取消的加载不是错误
+        if (!(e instanceof GitCancelledError)) this.postError(e);
+      }
     } finally {
+      if (this.pendingList === controller) this.pendingList = undefined;
       if (token === this.requestSeq) this.post({ type: 'loading', on: false });
     }
   }
 
   /** 追加下一页；graph 从上一页的 lane 状态继续，保证连线连续 */
-  private async loadMore(ref: string): Promise<void> {
-    const session = this.sessions.get(ref);
+  private async loadMore(ref: string, filter: LogFilter | null): Promise<void> {
+    // 按 ref + 检索条件取分页状态：条件已被新请求替换时取不到，迟到的旧翻页请求直接作废
+    const session = this.sessions.get(sessionKey(ref, filter));
     if (!session || !session.hasMore || this.loadingMore) return;
 
     const token = this.requestSeq;
     this.loadingMore = true;
+    const controller = new AbortController();
+    this.pendingList = controller;
 
     try {
-      const commits = parseLog(await this.git.run(buildLogArgs(ref, session.loaded, this.pageSize)));
-      // 请求期间用户可能已切换分支，此时结果必须丢弃
+      const commits = parseLog(
+        await this.git.run(buildLogArgs(ref, session.loaded, this.pageSize, filter), undefined, listRunOptions(filter, controller)),
+        filter,
+      );
+      // 请求期间用户可能已切换分支或改了检索条件，此时结果必须丢弃
       if (this.disposed || token !== this.requestSeq) return;
 
       const rows: LogRow[] = commits.map((c) => ({ ...c, graph: session.layout.add(c) }));
@@ -692,10 +771,12 @@ export class GitLogPanel {
       session.loaded += commits.length;
       session.hasMore = commits.length === this.pageSize;
 
-      this.post({ type: 'commits', ref, rows, hasMore: session.hasMore, reset: false });
+      this.post({ type: 'commits', ref, rows, hasMore: session.hasMore, reset: false, filter });
     } catch (e) {
-      this.postError(e);
+      // 被新列表请求取消的翻页不是错误
+      if (!(e instanceof GitCancelledError)) this.postError(e);
     } finally {
+      if (this.pendingList === controller) this.pendingList = undefined;
       this.loadingMore = false;
     }
   }
@@ -974,9 +1055,28 @@ export class GitLogPanel {
     }
     for (const d of this.disposables) d.dispose();
     this.disposables.length = 0;
+    // 页面已结束，在途的 git 扫描不再有人需要
+    this.cancelPendingList();
     this.sessions.clear();
     this.diffState = null;
   }
+}
+
+/**
+ * 列表加载的 git 运行选项。
+ * 带检索条件时走独立通道：检索要扫描整条历史，不能让它占住默认队列，
+ * 否则检索期间文件树、diff 快照、分支列表的读取全部排队。
+ */
+function listRunOptions(filter: LogFilter | null, controller: AbortController): GitRunOptions {
+  return filter ? { signal: controller.signal, lane: 'search' } : { signal: controller.signal };
+}
+
+/**
+ * 分页状态的键：同一 ref 在不同检索条件下是两套互不相干的游标与图谱状态，
+ * 必须分开存放，否则取消检索后翻页会从检索结果的游标继续取，列表就会缺行或重复。
+ */
+function sessionKey(ref: string, filter: LogFilter | null): string {
+  return filter ? `${ref}\u0000${filter.scope}\u0000${filter.query}` : ref;
 }
 
 /** 校验用户输入的分支名，拒绝空串、空白符以及会被 git 误解析为选项的前导 `-` */
