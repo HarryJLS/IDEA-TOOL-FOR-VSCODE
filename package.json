@@ -2,7 +2,7 @@
   "name": "idea-tool-for-vscode",
   "displayName": "IDEA-tool-for-vscode",
   "description": "IDEA 风格的一体化开发工具集：启动配置与入口识别（Java/Go/Rust/Python/TS/Vue/React）、工具链选择、构建与依赖窗口、IDEA 调试台，以及 Git Log 提交图谱、Git Blame 与 Commit 工具窗口。",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "publisher": "Moxiao",
   "author": {
     "name": "Moxiao"
@@ -632,7 +632,20 @@
           "gitJetLog.reuseDiffTab": {
             "type": "boolean",
             "default": true,
-            "description": "打开新的变更对比（Diff）页面时，自动关闭之前由本插件打开的其他变更对比标签页（已固定或含未保存修改的标签页除外）。"
+            "description": "打开新的变更对比时复用 IDEA 对比页面，或关闭之前由插件打开的原生对比标签页（已固定或含未保存修改的标签页除外）。"
+          },
+          "gitJetLog.diffView": {
+            "type": "string",
+            "enum": [
+              "idea",
+              "native"
+            ],
+            "enumDescriptions": [
+              "IDEA 风格只读双栏，连续显示代码并用连接带标识差异。",
+              "VS Code 原生对比，工作区一侧可编辑。"
+            ],
+            "default": "idea",
+            "description": "Git Log / Commit 打开的代码对比视图。IDEA 视图内可随时切换到原生对比。"
           }
         }
       }
@@ -677,8 +690,15 @@
     "@types/node": "^22.0.0",
     "@types/vscode": "1.95.0",
     "@vscode/vsce": "^4.1.1",
+    "dompurify": "3.5.0",
     "esbuild": "^0.20.2",
+    "monaco-editor": "0.58.0",
     "tsx": "^4.19.0",
     "typescript": "^5.7.0"
+  },
+  "overrides": {
+    "monaco-editor": {
+      "dompurify": "$dompurify"
+    }
   }
 }

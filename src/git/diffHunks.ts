@@ -7,6 +7,8 @@
  * - 位于最后一个变更块时点「下一个修改」，返回 -1 交由上层切换到下一个文件的第一个修改。
  */
 
+import type { DiffChange } from '../diffTypes';
+
 export interface DiffHunk {
   /** 左侧（原始文件）0-based 起始行（含） */
   originalStart: number;
@@ -27,6 +29,48 @@ const MAX_MYERS_D = 1500;
 export function splitLines(text: string): string[] {
   if (text.length === 0) return [];
   return text.split(/\r?\n/);
+}
+
+/** 保留空范围的 Diff，供独立双栏视图绘制连接带和映射滚动位置。 */
+export function computeDiffChanges(leftText: string, rightText: string): DiffChange[] {
+  const left = splitLines(leftText);
+  const right = splitLines(rightText);
+  let prefix = 0;
+  while (prefix < Math.min(left.length, right.length) && left[prefix] === right[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < Math.min(left.length, right.length) - prefix
+    && left[left.length - 1 - suffix] === right[right.length - 1 - suffix]) suffix++;
+  const a = left.slice(prefix, left.length - suffix);
+  const b = right.slice(prefix, right.length - suffix);
+  if (!a.length && !b.length) return [];
+  if (!a.length || !b.length) {
+    return [{ originalStart: prefix, originalEnd: prefix + a.length,
+      modifiedStart: prefix, modifiedEnd: prefix + b.length }];
+  }
+  const ops = myersDiff(a, b);
+  if (!ops) {
+    return [{ originalStart: prefix, originalEnd: prefix + a.length,
+      modifiedStart: prefix, modifiedEnd: prefix + b.length }];
+  }
+  const changes: DiffChange[] = [];
+  let original = prefix;
+  let modified = prefix;
+  let current: DiffChange | undefined;
+  for (const op of ops) {
+    if (op === 'equal') {
+      if (current) changes.push(current);
+      current = undefined;
+      original++;
+      modified++;
+      continue;
+    }
+    current ??= { originalStart: original, originalEnd: original,
+      modifiedStart: modified, modifiedEnd: modified };
+    if (op === 'delete') current.originalEnd = ++original;
+    else current.modifiedEnd = ++modified;
+  }
+  if (current) changes.push(current);
+  return changes;
 }
 
 /** 计算左右文本之间的所有行级变更块（按行号升序排列、互不重叠） */

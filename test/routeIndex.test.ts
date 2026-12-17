@@ -1,6 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { RouteIndex, RouteIndexSource, RouteScanCancelled } from "../src/routeIndex";
+import { combineRouteExcludes, RouteIndex, RouteIndexSource, ROUTE_EXCLUDE_GLOBS, RouteScanCancelled } from "../src/routeIndex";
+
+test("route exclusions flatten brace alternatives for older VS Code file search", () => {
+  const excludes = combineRouteExcludes([...ROUTE_EXCLUDE_GLOBS, "**/{cache,generated}/**", "**/{web,api}/{build,out}/**"]);
+  assert.ok(excludes.includes("**/node_modules/**"));
+  assert.ok(excludes.includes("**/cache/**"));
+  assert.ok(excludes.includes("**/generated/**"));
+  assert.ok(excludes.includes("**/web/build/**"));
+  assert.ok(excludes.includes("**/api/out/**"));
+  assert.ok(!excludes.slice(1, -1).includes("{"));
+  assert.equal(combineRouteExcludes(["**/{a,b{c,d}}/**"]), "{**/bd/**,**/a/**,**/bc/**}");
+});
 
 test("index refreshes changes, reuses cached parses and removes deleted files", async () => {
   const index = new RouteIndex();

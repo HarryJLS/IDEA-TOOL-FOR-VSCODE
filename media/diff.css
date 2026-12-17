@@ -1,0 +1,48 @@
+:root {
+  color-scheme: light dark;
+  --diff-insert: var(--vscode-diffEditor-insertedLineBackground, #9ccc2c26);
+  --diff-delete: var(--vscode-diffEditor-removedLineBackground, #ff000026);
+  --diff-change: color-mix(in srgb, var(--vscode-editorGutter-modifiedBackground, #569cd6) 16%, transparent);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+body { background: var(--vscode-editor-background); color: var(--vscode-editor-foreground); font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }
+button { font: inherit; color: inherit; }
+button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+[hidden] { display: none !important; }
+#diff-app { height: 100%; display: flex; flex-direction: column; position: relative; }
+.diff-toolbar { min-height: 35px; flex-shrink: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 8px; border-bottom: 1px solid var(--vscode-panel-border); background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-editor-background)); }
+.icon-button, .text-button { border: 0; border-radius: 3px; background: transparent; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; height: 26px; white-space: nowrap; }
+.icon-button { width: 26px; flex-shrink: 0; padding: 4px; }
+.text-button { padding: 0 7px; font-size: 12px; }
+.icon-button:hover, .text-button:hover { background: var(--vscode-toolbar-hoverBackground); }
+button[aria-pressed="true"] { background: var(--vscode-toolbar-activeBackground, var(--vscode-list-activeSelectionBackground)); }
+.separator { height: 16px; border-left: 1px solid var(--vscode-panel-border); margin: 0 4px; }
+.file-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 8px; font-size: 12px; }
+.counter { color: var(--vscode-descriptionForeground); font-size: 12px; white-space: nowrap; margin: 0 8px; }
+.diff-headings { display: grid; grid-template-columns: minmax(0, 1fr) 44px minmax(0, 1fr); height: 28px; flex-shrink: 0; border-bottom: 1px solid var(--vscode-panel-border); }
+.revision { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 28px; padding: 0 12px; color: var(--vscode-descriptionForeground); font-size: 12px; }
+.bridge-heading { border-left: 1px solid var(--vscode-panel-border); border-right: 1px solid var(--vscode-panel-border); }
+#diff-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 44px minmax(0, 1fr); }
+#original, #modified { min-width: 0; min-height: 0; overflow: hidden; }
+#bridge { position: relative; overflow: hidden; border-left: 1px solid var(--vscode-panel-border); border-right: 1px solid var(--vscode-panel-border); background: var(--vscode-editor-background); }
+#connections { display: block; width: 100%; height: 100%; }
+#connections path { stroke-width: 1; }
+#connections .inserted { fill: var(--diff-insert); stroke: var(--vscode-editorGutter-addedBackground, #73c991); }
+#connections .deleted { fill: var(--diff-delete); stroke: var(--vscode-editorGutter-deletedBackground, #f14c4c); }
+#connections .changed { fill: var(--diff-change); stroke: var(--vscode-editorGutter-modifiedBackground, #569cd6); }
+#connections .selected { stroke-width: 2; }
+.monaco-editor .diff-block.inserted { background: var(--diff-insert); }
+.monaco-editor .diff-block.deleted { background: var(--diff-delete); }
+.monaco-editor .diff-block.changed { background: var(--diff-change); }
+.monaco-editor .diff-anchor { border-top: 1px solid var(--vscode-editorGutter-modifiedBackground, #569cd6); }
+.monaco-editor .diff-anchor.inserted { border-color: var(--vscode-editorGutter-addedBackground, #73c991); }
+.monaco-editor .diff-anchor.deleted { border-color: var(--vscode-editorGutter-deletedBackground, #f14c4c); }
+.monaco-editor .diff-anchor.at-end { border-top-width: 0; border-bottom-width: 1px; border-bottom-style: solid; }
+.monaco-editor .diff-gutter { margin-left: 3px; width: 3px !important; background: var(--vscode-editorGutter-modifiedBackground, #569cd6); }
+.monaco-editor .diff-gutter.inserted { background: var(--vscode-editorGutter-addedBackground, #73c991); }
+.monaco-editor .diff-gutter.deleted { background: var(--vscode-editorGutter-deletedBackground, #f14c4c); }
+.notice { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); max-width: 85%; padding: 8px 12px; border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border)); border-radius: 4px; background: var(--vscode-editorWidget-background); box-shadow: 0 2px 8px var(--vscode-widget-shadow); z-index: 20; font-size: 12px; }
+.loading { position: absolute; top: 72px; left: 50%; transform: translateX(-50%); background: var(--vscode-editorWidget-background); padding: 6px 12px; border-radius: 3px; color: var(--vscode-descriptionForeground); z-index: 20; pointer-events: none; }
+@media (max-width: 650px) { .file-name { display: none; } .counter { flex: 1; text-align: right; } .diff-headings, #diff-body { grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr); } }
+body.vscode-high-contrast #connections path, body.vscode-high-contrast-light #connections path { stroke-width: 2; }

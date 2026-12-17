@@ -21,12 +21,17 @@ export function buildSnapshotUri(filePath: string, sha: string): vscode.Uri {
   });
 }
 
+/** URI.path 保留构造时逐段编码的内容，只解码一次以保留文件名里的字面 %20。 */
+export function decodeSnapshotPath(uri: vscode.Uri): string {
+  return uri.path.replace(/^\//, '').split('/').map(segment => {
+    try { return decodeURIComponent(segment); } catch { return segment; }
+  }).join('/');
+}
+
 /**
  * 为原生 diff 编辑器提供某个提交快照下的文件内容。
  *
- * 复用 VS Code 内置的 diff 视图，而不是自己在 Webview 里渲染 diff：
- * 内置视图由 IDE 统一管理生命周期，几乎不额外占用内存，也是本插件
- * 能做到低内存的关键取舍之一。
+ * 原生 Diff 与打开历史版本共用此 Provider；大小限制与小型缓存控制内存。
  *
  * URI 形态：git-jetlog:/<path>?sha=<hash|EMPTY>
  */
@@ -46,7 +51,7 @@ export class GitContentProvider implements vscode.TextDocumentContentProvider, v
 
   async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
     const sha = new URLSearchParams(uri.query).get('sha') ?? '';
-    const filePath = uri.path.replace(/^\//, '');
+    const filePath = decodeSnapshotPath(uri);
 
     if (!sha || sha === EMPTY_TREE_REF) return '';
 
@@ -91,8 +96,8 @@ export class GitContentProvider implements vscode.TextDocumentContentProvider, v
     if (content.includes('\u0000')) {
       return '// 二进制文件，无法以文本形式预览';
     }
-    if (content.length > MAX_CONTENT_BYTES) {
-      return `// 文件约 ${Math.round(content.length / 1024)} KB，超过预览上限，已跳过以节省内存`;
+    if (Buffer.byteLength(content) > MAX_CONTENT_BYTES) {
+      return `// 文件约 ${Math.round(Buffer.byteLength(content) / 1024)} KB，超过预览上限，已跳过以节省内存`;
     }
 
     if (immutableSha) {

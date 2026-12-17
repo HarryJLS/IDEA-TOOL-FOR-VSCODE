@@ -305,6 +305,75 @@ public class RouteController {
   } finally {
     childProcess.spawn = realSpawn;
   }
+  // Render the packaged Monaco page in a real VS Code Webview. Its rendered
+  // acknowledgement arrives only after the local Worker computed the changes.
+  const { IdeaDiffPanel } = loadSource('src/panel/ideaDiffPanel.ts', vscode);
+  const { GitCliService } = loadSource('src/git/gitService.ts', vscode);
+  const diffFile = path.join(root, 'compare.py');
+  const oldText = 'def greeting(name):\n    return "Hello " + name\n\ndef keep():\n    return True\n';
+  await fs.writeFile(diffFile, oldText);
+  const gitExec = args => childProcess.execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: root, encoding: 'utf8' });
+  gitExec(['add', '--', 'compare.py']);
+  gitExec(['-c', 'user.name=smoke', '-c', 'user.email=smoke@example.test', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'diff fixture']);
+  const diffSha = gitExec(['rev-parse', 'HEAD']).trim();
+  await fs.writeFile(diffFile, oldText.replace('"Hello "', '"Welcome "') + '\ndef added():\n    return 42\n');
+  const leftUri = vscode.Uri.from({ scheme: 'git-jetlog', path: '/compare.py', query: `sha=${diffSha}` });
+  const rightUri = vscode.Uri.file(diffFile);
+  const diffMessages = [];
+  let diffPanel;
+  const createPanel = vscode.window.createWebviewPanel;
+  const diffOutput = vscode.window.createOutputChannel('IDEA Diff Smoke');
+  const diffService = new IdeaDiffPanel(extension.extensionUri,
+    { bindCustomHost() {}, openAdjacentCustomDiff: async () => false }, diffOutput);
+  vscode.window.createWebviewPanel = function (...args) {
+    const panel = createPanel.apply(this, args);
+    if (args[0] === IdeaDiffPanel.viewType) {
+      diffPanel = panel;
+      panel.webview.onDidReceiveMessage(message => diffMessages.push(message));
+    }
+    return panel;
+  };
+  try {
+    const info = { leftUri, rightUri, filePath: 'compare.py', index: 0, total: 1 };
+    await diffService.open({ info,
+      source: 'commit', git: new GitCliService(root), title: 'compare.py (IDEA Diff smoke)', token: 0 });
+    await until(() => diffMessages.some(message => message.type === 'rendered'),
+      `IDEA Diff did not render: ${JSON.stringify(diffMessages)}`, 15000);
+    assert.equal(diffMessages.find(message => message.type === 'rendered').changes, 2);
+    assert.equal(diffMessages.find(message => message.type === 'rendered').selected, 0);
+    assert.ok(!diffMessages.some(message => message.type === 'error'), JSON.stringify(diffMessages));
+    assert.ok(vscode.window.tabGroups.activeTabGroup.activeTab.input instanceof vscode.TabInputWebview);
+    await diffPanel.webview.postMessage({ type: 'navigate', id: 0, delta: 1 });
+    await until(() => diffMessages.some(message => message.type === 'position' && message.selected === 1),
+      'next change did not select the EOF insertion');
+    // Repeated next at the EOF anchor must cross the file boundary rather than
+    // selecting that same insertion again after Monaco clamps its left cursor.
+    await diffPanel.webview.postMessage({ type: 'navigate', id: 0, delta: 1 });
+    await until(() => diffMessages.some(message => message.type === 'adjacent'),
+      'EOF insertion navigation repeated the current change');
+    const rendered = diffMessages.filter(message => message.type === 'rendered').length;
+    await vscode.window.showTextDocument(rightUri);
+    diffPanel.reveal();
+    await until(() => diffMessages.filter(message => message.type === 'rendered').length > rendered,
+      'IDEA Diff did not restore after its Webview context was released');
+    assert.equal(diffMessages.filter(message => message.type === 'rendered').at(-1).selected, 1);
+    const refreshed = diffMessages.filter(message => message.type === 'rendered').length;
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(rightUri, new vscode.Position(1, 0), '# unsaved edit\n');
+    assert.equal(await vscode.workspace.applyEdit(edit), true);
+    await until(() => diffMessages.filter(message => message.type === 'rendered').length > refreshed,
+      'IDEA Diff did not refresh after unsaved edits');
+    assert.equal(diffMessages.filter(message => message.type === 'rendered').at(-1).selected, 1);
+    // An obsolete command must not move the refreshed page.
+    const positions = diffMessages.filter(message => message.type === 'position').length;
+    await diffPanel.webview.postMessage({ type: 'reveal', id: -1, edge: 'first' });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(diffMessages.filter(message => message.type === 'position').length, positions);
+    console.log('STARTTOOL_IDEA_DIFF_PASSED: packaged Monaco, local Worker, EOF navigation, unsaved refresh, stale-message rejection and hidden-context restoration');
+  } finally {
+    vscode.window.createWebviewPanel = createPanel;
+    diffService.dispose(); diffOutput.dispose();
+  }
   console.log(
     "STARTTOOL_HOST_TEST_PASSED: CodeLens run/edit actions, current-file toolbar, native terminal tasks, deduplication, native Node debugger, breakpoint, stack, scopes, variables, panels, process termination, port release, Copy Reference, route search with unsaved edits and the Git Log panel tab",
   );

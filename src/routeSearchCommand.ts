@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { RouteIndex, RouteIndexResult, ROUTE_EXCLUDE_GLOB, ROUTE_EXCLUDED_DIRECTORIES, ROUTE_FILE_GLOB, RouteScanCancelled } from "./routeIndex";
+import { combineRouteExcludes, RouteIndex, RouteIndexResult, ROUTE_EXCLUDE_GLOBS, ROUTE_EXCLUDED_DIRECTORIES, ROUTE_FILE_GLOB, RouteScanCancelled } from "./routeIndex";
 import { matchRoutes, RouteEntry } from "./routeSearch";
 
 interface RouteItem extends vscode.QuickPickItem {
@@ -82,14 +82,14 @@ export function registerRouteSearch(context: vscode.ExtensionContext): void {
           listFiles: async (limit) => {
             const files = [];
             for (const folder of vscode.workspace.workspaceFolders ?? []) {
-              const excludes = [ROUTE_EXCLUDE_GLOB];
+              const excludes = [...ROUTE_EXCLUDE_GLOBS];
               for (const section of ["files", "search"]) {
                 const settings = vscode.workspace.getConfiguration(section, folder.uri).get<Record<string, unknown>>("exclude", {});
                 excludes.push(...Object.keys(settings).filter((key) => settings[key] === true));
               }
               const uris = await vscode.workspace.findFiles(
                 new vscode.RelativePattern(folder, ROUTE_FILE_GLOB),
-                `{${excludes.join(",")}}`, limit - files.length, current.token,
+                combineRouteExcludes(excludes), limit - files.length, current.token,
               );
               files.push(...uris.map((uri) => ({ file: uri.fsPath, root: folder.uri.toString() })));
               if (files.length >= limit || current.token.isCancellationRequested) break;

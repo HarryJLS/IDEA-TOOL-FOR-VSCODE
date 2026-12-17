@@ -63,11 +63,12 @@
 
 *上图为编辑器标签页模式（`gitJetLog.openInPanel` 设为 `false` 时的样子）；默认的底部面板标签页模式尚未配图。*
 
-- **Git Log 三栏视图**：默认开在底部面板的 **Git Log** 标签页中（与「终端」「IDEA 调试」并列），不占用编辑器标签页；点击活动栏的 Git Log 图标、执行 **IDEA Git: 打开 Git Log 面板** 或直接点开该标签页即可查看。多根工作区下，点开标签页会沿用上次查看的仓库；要切换仓库，点击活动栏图标或执行该命令。左侧分支树（HEAD / Local / Remote 与 ahead/behind）、中间提交列表 + 自研 lane 布局提交图谱、右侧文件变更树；点击文件使用 VS Code 原生 diff 对比，支持跨文件连续导航。将 `gitJetLog.openInPanel` 设为 `false` 可改回在编辑器标签页中打开。
+- **Git Log 三栏视图**：默认开在底部面板的 **Git Log** 标签页中（与「终端」「IDEA 调试」并列），不占用编辑器标签页；点击活动栏的 Git Log 图标、执行 **IDEA Git: 打开 Git Log 面板** 或直接点开该标签页即可查看。多根工作区下，点开标签页会沿用上次查看的仓库；要切换仓库，点击活动栏图标或执行该命令。左侧分支树（HEAD / Local / Remote 与 ahead/behind）、中间提交列表 + 自研 lane 布局提交图谱、右侧文件变更树；点击文件打开代码对比，支持跨文件连续导航。将 `gitJetLog.openInPanel` 设为 `false` 可改回在编辑器标签页中打开。
 - **提交检索**：提交列表标题栏提供检索框，可按**提交信息**或**提交人**检索当前分支。检索由 git 遍历整条历史完成，不受已加载分页的限制；按字面量匹配（检索词里的 `(`、`[`、`*` 不会被当成正则），ASCII 字母忽略大小写，命中片段高亮，检索词只出现在提交正文或提交人邮箱时行内标注「正文」/「邮箱」。输入停顿 300ms 后自动检索，回车立即检索，Esc 或 × 清空后恢复完整历史；切换分支、页面切走再切回后检索条件保留，从 Blame 定位到被检索过滤掉的提交时自动清除检索。检索走独立的 git 通道，不阻塞文件树、diff 等其它读取，被新请求取代的检索会被取消。
 - **低资源设计**：Webview 单例、`retainContextWhenHidden: false`（切到别的标签页即释放页面内存，切回自动恢复）、虚拟滚动、纯 `git` CLI 子进程、`--max-count` 分页、命令串行队列、`.git` watcher 防抖、不可见时不刷新。
 - **Git Blame**：在代码区或行号右键开启/关闭，行首显示日期与作者并按日期着色；点击注释或悬浮链接联动 Git Log 高亮提交与文件，未保存修改显示为「尚未提交」。
 - **Commit 工具窗口**：活动栏 **Git Commit** 视图复刻 IDEA Commit 面板：勾选文件变更、提交消息历史、Amend、Commit and Push、回滚、Stash、按目录分组、双击打开 diff 或源文件。
+- **IDEA 风格代码对比**：Git Log / Commit 默认打开 Monaco 只读双栏页面，两侧代码连续显示，通过中间曲线连接带标识新增、删除与修改区域。支持同步滚动、忽略空白、搜索 / 选择 / 复制、`F7` / `Shift+F7` 逐块及跨文件导航；沿用文件 / 语言级编辑器字体、字号和界面主题，支持深浅色及高对比度。工作区一侧包含未保存修改，刷新与切走再返回时保留位置；跨文件时分别定位到首处 / 末处更改。点击 **原生对比** 可使用 VS Code 原生 Diff 编辑文件，其后连续导航保持原生模式，也可设置 `gitJetLog.diffView` 为 `native`。IDEA 页面使用 Monaco 内置语法高亮，不继承 VS Code 语言扩展的语义高亮、诊断和完整主题配色。单侧文本预览上限为 1.5 MB，二进制或超限文件提供原生对比入口。
 - 分支操作、fetch / pull / push（写操作前确认）、refs 变化自动刷新、持久化提交草稿。
 
 ## 快捷键
@@ -97,7 +98,8 @@
 | `gitJetLog.openInPanel` | `true` | 在底部面板的「Git Log」标签页中展示 Git Log |
 | `gitJetLog.openInBelowGroup` | `true` | 仅在编辑器标签页中打开 Git Log 时生效：放入下方编辑器组形成上下分屏 |
 | `gitJetLog.commitDoubleClickAction` | `diff` | Commit 视图双击文件动作 |
-| `gitJetLog.reuseDiffTab` | `true` | 自动关闭之前打开的 diff 标签页 |
+| `gitJetLog.diffView` | `idea` | IDEA 风格只读对比；`native` 使用原生可编辑对比 |
+| `gitJetLog.reuseDiffTab` | `true` | 复用 IDEA 对比页面，或关闭之前打开的原生 diff 标签页；保留已固定和含未保存修改的标签页 |
 
 ## 安装
 

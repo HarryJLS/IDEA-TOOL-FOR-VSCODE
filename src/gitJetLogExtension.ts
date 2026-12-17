@@ -8,6 +8,7 @@ import { GitLogPanelViewProvider } from './panel/gitLogPanelView';
 import { GitLogHomeProvider } from './views/gitLogHomeView';
 import { GitCommitViewProvider } from './views/gitCommitView';
 import { GitBlameProvider } from './provider/gitBlameProvider';
+import { IdeaDiffPanel } from './panel/ideaDiffPanel';
 
 /**
  * 扩展入口。
@@ -35,6 +36,9 @@ export function activateGitJetLog(context: vscode.ExtensionContext): void {
   context.subscriptions.push(diffNavigator);
   GitLogPanel.bindNavigator(diffNavigator);
   GitLogPanel.bindContentProvider(contentProvider);
+  const ideaDiff = new IdeaDiffPanel(context.extensionUri, diffNavigator, output, contentProvider);
+  GitLogPanel.bindIdeaDiff(ideaDiff);
+  context.subscriptions.push(ideaDiff);
 
   // 活动栏入口：图标不能直接绑命令，用一个空 TreeView 承接点击，
   // 视图变为可见时自动打开 Git Log 页面，达到「点图标即出页面」的效果
@@ -99,6 +103,7 @@ export function activateGitJetLog(context: vscode.ExtensionContext): void {
     (repoRoot) => GitLogPanel.refreshIfOpen(repoRoot),
     undefined,
     diffNavigator,
+    ideaDiff,
   );
   GitLogPanel.bindCommitViewRefresh((repoRoot) => commitView.refreshIfVisible(repoRoot));
   context.subscriptions.push(

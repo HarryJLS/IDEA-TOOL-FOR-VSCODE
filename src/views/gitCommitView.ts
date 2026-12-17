@@ -26,6 +26,7 @@ import {
   closeOtherDiffTabs,
   isLatestDiffOpen,
   type DiffNavigator,
+  type DiffOpenOptions,
   type OpenedDiffInfo,
 } from '../provider/diffNavigator';
 import {
@@ -34,6 +35,7 @@ import {
   GitContentProvider,
 } from '../provider/gitContentProvider';
 import { buildCommitHtml } from './commitHtml';
+import type { IdeaDiffPanel } from '../panel/ideaDiffPanel';
 
 export { buildSnapshotUri };
 
@@ -46,7 +48,7 @@ const REFRESH_DEBOUNCE_MS = 500;
  * - `retainContextWhenHidden: false`：切走侧边栏后 Webview 上下文立即释放，
  *   输入中的提交信息与勾选覆盖状态保留在扩展侧轻量 Map 中，切回瞬间还原；
  * - 所有文件监听与定时防抖仅在视图可见时触发，隐藏期间零 git 调用；
- * - 复用 VS Code 原生 Diff 编辑器，工作区右侧直接可编辑。
+ * - IDEA 只读 Diff 与原生可编辑 Diff 共用版本读取和文件导航。
  */
 export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   static readonly viewId = 'gitJetLog.commitView';
@@ -86,13 +88,15 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
     private readonly createGitService: (root: string) => IGitService = (root) =>
       new GitCliService(root),
     private readonly diffNavigator?: DiffNavigator,
+    private readonly ideaDiff?: IdeaDiffPanel,
   ) {
     this.registerWorkspaceListeners();
     this.diffNavigator?.registerSource({
       id: 'commit',
+      getRepositoryRoot: () => this.activeRoot,
       getCurrentDiff: () => this.getCurrentDiffInfo(),
       syncFromTab: (original, modified) => this.syncDiffFromTab(original, modified),
-      openAdjacentDiff: (delta) => this.openAdjacentDiff(delta),
+      openAdjacentDiff: (delta, options) => this.openAdjacentDiff(delta, options),
     });
   }
 
@@ -413,6 +417,7 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
     status: WorkingChangeStatus,
     unversioned: boolean,
     revealFirst = true,
+    options?: DiffOpenOptions,
   ): Promise<OpenedDiffInfo | undefined> {
     if (!this.git || !this.activeRoot) return undefined;
     this.contentProvider.bind(this.git);
@@ -427,13 +432,6 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
 
     const openToken = beginDiffOpen();
     this.currentDiffPath = filePath;
-    await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, title, {
-      preview: true,
-    });
-    if (this.disposed || !isLatestDiffOpen(openToken)) return undefined;
-    await closeOtherDiffTabs(leftUri, rightUri, openToken);
-    if (this.disposed || !isLatestDiffOpen(openToken)) return undefined;
-
     const ordered = this.orderedChangesCache;
     const index = this.orderedIndexByPath.get(filePath) ?? -1;
     const info: OpenedDiffInfo = {
@@ -443,8 +441,17 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
       index: index >= 0 ? index : 0,
       total: Math.max(ordered.length, 1),
     };
+    const custom = !options?.native && await this.ideaDiff?.open({ info, source: 'commit', git: this.git,
+      title, token: openToken, edge: options?.edge });
+    if (custom) info.custom = true;
+    if (!custom) {
+      await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, title, { preview: true });
+      if (this.disposed || !isLatestDiffOpen(openToken)) return undefined;
+      await closeOtherDiffTabs(leftUri, rightUri, openToken);
+    }
+    if (this.disposed || !isLatestDiffOpen(openToken)) return undefined;
     this.diffNavigator?.notifyDiffOpened('commit');
-    if (revealFirst && this.diffNavigator) {
+    if (revealFirst && !custom && this.diffNavigator) {
       await this.diffNavigator.revealOpenedDiff(info, 'first');
     }
     return info;
@@ -525,7 +532,7 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
     return { leftUri, rightUri, filePath: item.path, index: idx, total: this.orderedChangesCache.length };
   }
 
-  private async openAdjacentDiff(delta: -1 | 1): Promise<OpenedDiffInfo | undefined> {
+  private async openAdjacentDiff(delta: -1 | 1, options?: DiffOpenOptions): Promise<OpenedDiffInfo | undefined> {
     const ordered = this.orderedChangesCache;
     if (ordered.length === 0) return undefined;
     const currentIdx = this.currentDiffPath
@@ -539,7 +546,7 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
         : (currentIdx + delta + ordered.length) % ordered.length;
     const target = ordered[nextIdx];
     this.post({ type: 'selectFile', file: target.path });
-    return this.openDiff(target.path, target.oldPath, target.status, target.unversioned, false);
+    return this.openDiff(target.path, target.oldPath, target.status, target.unversioned, false, options);
   }
 
   private async openSource(filePath: string): Promise<void> {

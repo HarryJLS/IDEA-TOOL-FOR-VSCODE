@@ -3,7 +3,28 @@ import { FileRouteAnalysis, resolveWorkspaceRoutes, RouteEntry } from "./routeSe
 
 export const ROUTE_FILE_GLOB = "**/*.{java,kt,go,rs,py,ts,tsx,js,jsx,mts,cts,mjs,cjs,yml,yaml,properties}";
 export const ROUTE_EXCLUDED_DIRECTORIES = new Set([".git", ".idea", "node_modules", "vendor", "target", "dist", "build", "out", ".venv", "venv", "__pycache__", ".next", ".nuxt", "coverage"]);
-export const ROUTE_EXCLUDE_GLOB = `**/{${[...ROUTE_EXCLUDED_DIRECTORIES].join(",")}}/**`;
+export const ROUTE_EXCLUDE_GLOBS = [...ROUTE_EXCLUDED_DIRECTORIES].map((name) => `**/${name}/**`);
+
+/** 旧版 VS Code 的文件搜索不接受嵌套的大括号分组，合并排除规则前先展开。 */
+export function combineRouteExcludes(patterns: readonly string[]): string {
+  const flattened = new Set<string>();
+  for (const pattern of patterns) {
+    const pending = [pattern];
+    while (pending.length) {
+      const current = pending.pop()!;
+      const group = /\{([^{}]*,[^{}]*)\}/.exec(current);
+      if (!group) { flattened.add(current); continue; }
+      const alternatives = group[1].split(",");
+      if (pending.length + alternatives.length + flattened.size > 1024) {
+        throw new Error("路由检索的排除规则包含过多分组，请简化 files.exclude / search.exclude。");
+      }
+      for (const alternative of alternatives) {
+        pending.push(current.slice(0, group.index) + alternative + current.slice(group.index + group[0].length));
+      }
+    }
+  }
+  return `{${[...flattened].join(",")}}`;
+}
 
 export interface RouteFile {
   file: string;

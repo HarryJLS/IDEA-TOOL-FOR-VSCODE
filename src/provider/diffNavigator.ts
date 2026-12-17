@@ -5,22 +5,36 @@ import { EMPTY_TREE_REF, GitContentProvider } from './gitContentProvider';
 
 export type DiffSourceId = 'commit' | 'log';
 
+export interface DiffOpenOptions {
+  edge?: 'first' | 'last';
+  /** 从原生 Diff 连续导航时保留原生模式。 */
+  native?: boolean;
+}
+
 export interface OpenedDiffInfo {
   leftUri: vscode.Uri;
   rightUri: vscode.Uri;
   filePath: string;
   index: number;
   total: number;
+  custom?: boolean;
 }
 
 export interface DiffNavigationSource {
   readonly id: DiffSourceId;
+  getRepositoryRoot?(): string | undefined;
   /** 获取当前已打开的 Diff 信息（若当前无文件上下文则返回 undefined） */
   getCurrentDiff(): OpenedDiffInfo | undefined;
   /** 判断某个 Diff 标签页是否属于该数据源，并同步其当前文件索引 */
   syncFromTab(original: vscode.Uri, modified: vscode.Uri): OpenedDiffInfo | undefined;
   /** 按 delta (-1 | 1) 打开上一个/下一个变更文件的 Diff */
-  openAdjacentDiff(delta: -1 | 1): Promise<OpenedDiffInfo | undefined>;
+  openAdjacentDiff(delta: -1 | 1, options?: DiffOpenOptions): Promise<OpenedDiffInfo | undefined>;
+}
+
+export interface CustomDiffHost {
+  isActive(sourceId?: DiffSourceId): boolean;
+  navigate(delta: -1 | 1): void;
+  reveal(info: OpenedDiffInfo, edge: 'first' | 'last'): boolean;
 }
 
 /**
@@ -41,6 +55,21 @@ export class DiffNavigator implements vscode.Disposable {
   private static readonly HUNK_CACHE_LIMIT = 8;
   private activeSourceId: DiffSourceId | undefined;
   private inDiffContext = false;
+  private customHost: CustomDiffHost | undefined;
+
+  bindCustomHost(host: CustomDiffHost): void {
+    this.customHost = host;
+  }
+
+  async openAdjacentCustomDiff(sourceId: DiffSourceId, info: OpenedDiffInfo, delta: -1 | 1, repositoryRoot?: string): Promise<boolean> {
+    const source = this.sources.get(sourceId);
+    if (repositoryRoot && source?.getRepositoryRoot && source.getRepositoryRoot() !== repositoryRoot) return false;
+    if (!source?.syncFromTab(info.leftUri, info.rightUri)) return false;
+    const next = await source.openAdjacentDiff(delta, { edge: delta > 0 ? 'first' : 'last' });
+    if (!next) return false;
+    if (!next.custom) await this.revealBoundaryHunk(next, delta > 0 ? 'first' : 'last');
+    return true;
+  }
 
   constructor() {
     if (typeof vscode.window.onDidChangeActiveTextEditor === 'function') {
@@ -67,11 +96,16 @@ export class DiffNavigator implements vscode.Disposable {
 
   /** 打开指定文件 Diff 后，自动定位到首处或末处更改 */
   async revealOpenedDiff(info: OpenedDiffInfo, edge: 'first' | 'last' = 'first'): Promise<void> {
+    if (this.customHost?.reveal(info, edge)) return;
     await this.revealBoundaryHunk(info, edge);
   }
 
   /** 执行「上一个修改 (-1)」或「下一个修改 (+1)」 */
   async navigate(delta: -1 | 1, preferredSource?: DiffSourceId): Promise<void> {
+    if (this.customHost?.isActive(preferredSource)) {
+      this.customHost.navigate(delta);
+      return;
+    }
     const { source, current, tabInput, unmatchedOurs } = this.resolveActiveSource(preferredSource);
     if (unmatchedOurs || !source) {
       await fallbackCompareChange(delta);
@@ -86,7 +120,7 @@ export class DiffNavigator implements vscode.Disposable {
 
     // 已在文件首/尾修改（或尚未打开 Diff）：切换到相邻文件并定位到首/尾修改
     const seqBefore = getDiffOpenSeq();
-    const next = await source.openAdjacentDiff(delta);
+    const next = await source.openAdjacentDiff(delta, { edge: delta > 0 ? 'first' : 'last', native: Boolean(tabInput) });
     if (!next) {
       if (getDiffOpenSeq() !== seqBefore) return;
       await fallbackCompareChange(delta);
@@ -95,12 +129,14 @@ export class DiffNavigator implements vscode.Disposable {
 
     this.activeSourceId = source.id;
     this.setInDiffContext(true);
-    await this.revealBoundaryHunk(next, delta > 0 ? 'first' : 'last');
+    if (!next.custom) await this.revealBoundaryHunk(next, delta > 0 ? 'first' : 'last');
   }
 
   /** 在当前已打开的 Diff 中跳转到上一个/下一个变更块；到达边界返回 false */
   private async jumpWithinOpenDiff(info: OpenedDiffInfo, delta: -1 | 1): Promise<boolean> {
+    const sequence = getDiffOpenSeq();
     const hunks = await this.loadHunks(info.leftUri, info.rightUri);
+    if (sequence !== getDiffOpenSeq()) return true;
     if (hunks.length === 0) return false;
 
     const { editor, side } = this.findDiffEditor(info.leftUri, info.rightUri);
@@ -120,8 +156,11 @@ export class DiffNavigator implements vscode.Disposable {
     info: OpenedDiffInfo,
     edge: 'first' | 'last',
   ): Promise<void> {
+    const sequence = getDiffOpenSeq();
     const hunks = await this.loadHunks(info.leftUri, info.rightUri);
+    if (sequence !== getDiffOpenSeq()) return;
     const editorInfo = await this.waitForDiffEditor(info.leftUri, info.rightUri);
+    if (sequence !== getDiffOpenSeq()) return;
     if (!editorInfo || hunks.length === 0) {
       this.showStatusHint(info, 0, hunks.length);
       return;
@@ -316,6 +355,7 @@ export class DiffNavigator implements vscode.Disposable {
     this.disposables.length = 0;
     this.hunkCache.clear();
     this.sources.clear();
+    this.customHost = undefined;
   }
 }
 

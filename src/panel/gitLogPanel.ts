@@ -23,10 +23,12 @@ import {
   closeOtherDiffTabs,
   isLatestDiffOpen,
   type DiffNavigator,
+  type DiffOpenOptions,
   type OpenedDiffInfo,
 } from '../provider/diffNavigator';
 import { buildSnapshotUri, EMPTY_TREE_REF, GitContentProvider } from '../provider/gitContentProvider';
 import { buildHtml, getNonce } from './html';
+import type { IdeaDiffPanel } from './ideaDiffPanel';
 
 /** 单个 ref 的分页游标与 graph 状态；不同分支各自独立，避免连线串扰 */
 interface LogSession {
@@ -132,6 +134,7 @@ export class GitLogPanel {
   private static active: GitLogPanel | undefined;
   private static navigator: DiffNavigator | undefined;
   private static contentProvider: GitContentProvider | undefined;
+  private static ideaDiff: IdeaDiffPanel | undefined;
   private static onDidMutateRepo: ((repoRoot: string) => void) | undefined;
 
   /** 当前唯一的 Git Log 页面逻辑；尚未打开任何页面时为 undefined */
@@ -283,16 +286,21 @@ export class GitLogPanel {
     GitLogPanel.navigator = navigator;
     navigator.registerSource({
       id: 'log',
+      getRepositoryRoot: () => GitLogPanel.current?.git.root,
       getCurrentDiff: () => GitLogPanel.current?.getCurrentDiffInfo(),
       syncFromTab: (original, modified) => GitLogPanel.current?.syncDiffFromTab(original, modified),
-      openAdjacentDiff: (delta) =>
-        GitLogPanel.current ? GitLogPanel.current.openAdjacentDiff(delta) : Promise.resolve(undefined),
+      openAdjacentDiff: (delta, options) =>
+        GitLogPanel.current ? GitLogPanel.current.openAdjacentDiff(delta, options) : Promise.resolve(undefined),
     });
   }
 
   /** 绑定全局快照内容提供者，防止多仓库切换时 Git Log 打开 diff 读错仓库 */
   static bindContentProvider(provider: GitContentProvider): void {
     GitLogPanel.contentProvider = provider;
+  }
+
+  static bindIdeaDiff(panel: IdeaDiffPanel): void {
+    GitLogPanel.ideaDiff = panel;
   }
 
   /** 绑定仓库变更回调，使检出/拉取/合并后自动同步刷新左侧 Commit 视图 */
@@ -800,7 +808,7 @@ export class GitLogPanel {
     }
   }
 
-  /** 用 VS Code 原生 diff 视图打开文件对比，并默认定位到首处更改 */
+  /** 按配置打开文件对比，并默认定位到首处更改 */
   private async openDiff(hash: string, _parent: string, file: string, oldPath?: string): Promise<void> {
     const state = this.diffState;
     let resolvedOldPath = oldPath;
@@ -817,7 +825,7 @@ export class GitLogPanel {
     const opened = await this.openDiffFor(file, resolvedOldPath);
     if (opened && GitLogPanel.navigator) {
       GitLogPanel.navigator.notifyDiffOpened('log');
-      await GitLogPanel.navigator.revealOpenedDiff(opened, 'first');
+      if (!opened.custom) await GitLogPanel.navigator.revealOpenedDiff(opened, 'first');
     }
   }
 
@@ -825,7 +833,7 @@ export class GitLogPanel {
    * 真正打开 diff。
    * 页面开在编辑器区时固定放到页面之外的编辑组（上下分屏时就是上方），否则会把 Git Log 页面顶掉。
    */
-  private async openDiffFor(file: string, oldPath?: string): Promise<OpenedDiffInfo | undefined> {
+  private async openDiffFor(file: string, oldPath?: string, options?: DiffOpenOptions): Promise<OpenedDiffInfo | undefined> {
     const state = this.diffState;
     if (!state) return undefined;
 
@@ -840,6 +848,15 @@ export class GitLogPanel {
     const title = `${path.posix.basename(file)} (${(parent || 'empty').slice(0, 7)} ↔ ${state.hash.slice(0, 7)})`;
 
     const openToken = beginDiffOpen();
+    const info: OpenedDiffInfo = {
+      leftUri, rightUri, filePath: file,
+      index: idx >= 0 ? idx : Math.max(0, state.index), total: state.files.length,
+    };
+    if (!options?.native && await GitLogPanel.ideaDiff?.open({ info, source: 'log', git: this.git,
+      title, viewColumn: this.diffColumn(), token: openToken, edge: options?.edge })) {
+      info.custom = true;
+      return this.disposed || this.diffState !== state || !isLatestDiffOpen(openToken) ? undefined : info;
+    }
     await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, title, {
       preview: true,
       viewColumn: this.diffColumn(),
@@ -849,13 +866,7 @@ export class GitLogPanel {
     await closeOtherDiffTabs(leftUri, rightUri, openToken);
     if (this.disposed || this.diffState !== state || !isLatestDiffOpen(openToken)) return undefined;
 
-    return {
-      leftUri,
-      rightUri,
-      filePath: file,
-      index: idx >= 0 ? idx : Math.max(0, state.index),
-      total: state.files.length,
-    };
+    return info;
   }
 
   /**
@@ -948,7 +959,7 @@ export class GitLogPanel {
   }
 
   /** 切换到本提交中的上一个/下一个变更文件，并同步高亮右下角文件树 */
-  private async openAdjacentDiff(delta: -1 | 1): Promise<OpenedDiffInfo | undefined> {
+  private async openAdjacentDiff(delta: -1 | 1, options?: DiffOpenOptions): Promise<OpenedDiffInfo | undefined> {
     const state = this.diffState;
     if (!state || state.files.length === 0) return undefined;
 
@@ -960,7 +971,7 @@ export class GitLogPanel {
     state.index = next;
     const file = state.files[next];
     this.post({ type: 'selectFile', hash: state.hash, file: file.path });
-    return this.openDiffFor(file.path, file.oldPath);
+    return this.openDiffFor(file.path, file.oldPath, options);
   }
 
   /** 手动切换已打开的同提交 diff 编辑器时，同步右下角文件树高亮与当前索引 */
