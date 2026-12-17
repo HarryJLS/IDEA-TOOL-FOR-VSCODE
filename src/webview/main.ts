@@ -87,8 +87,10 @@ let filterComposing = false;
 /** 日期格式化缓存，避免滚动虚拟列表时反复构造 Date 对象 */
 const dateCache = new Map<string, string>();
 
-/** 虚拟列表复用的 DOM 池 */
-const rowEls: HTMLDivElement[] = [];
+/** 虚拟列表复用的 DOM 池：按行号索引活跃节点，滚动时只回收离屏节点并填充新进入视口的行 */
+const mountedRows = new Map<number, HTMLDivElement>();
+const freeRowEls: HTMLDivElement[] = [];
+let renderedRowVersion = -1;
 
 // ---------- 启动 ----------
 setupSplitters();
@@ -140,7 +142,7 @@ window.addEventListener('message', (ev: MessageEvent) => {
         // 列表换了，同步检索条件（扩展端可能代为清除了检索）；漏带字段时按不检索处理
         adoptFilter(msg.filter ?? null);
       } else {
-        rows = rows.concat(msg.rows);
+        rows.push(...msg.rows);
       }
 
       hasMore = msg.hasMore;
@@ -206,6 +208,14 @@ logViewport.addEventListener(
 // 窗口尺寸变化时只需要重算可见区间，不重建数据
 new ResizeObserver(() => layoutRows()).observe(logViewport);
 
+function releaseAllRows(): void {
+  for (const el of mountedRows.values()) {
+    el.style.display = 'none';
+    freeRowEls.push(el);
+  }
+  mountedRows.clear();
+}
+
 /**
  * 只渲染可视区内的行。
  * 这是低内存的核心：无论仓库有多少提交，DOM 节点数恒定在「一屏 + 缓冲区」。
@@ -217,8 +227,13 @@ function layoutRows(): void {
   // 检索确实无结果时给出提示；加载在途（切分支、改条件）时列表为空是正常的，不提示
   logEmptyEl.hidden = !(total === 0 && activeFilter && listSettled);
 
+  if (renderedRowVersion !== rowVersion) {
+    releaseAllRows();
+    renderedRowVersion = rowVersion;
+  }
+
   if (total === 0) {
-    for (const el of rowEls) el.style.display = 'none';
+    releaseAllRows();
     return;
   }
 
@@ -226,39 +241,36 @@ function layoutRows(): void {
   const height = logViewport.clientHeight || 400;
   const start = Math.max(0, Math.floor(scrollTop / ROW_H) - BUFFER);
   const end = Math.min(total, Math.ceil((scrollTop + height) / ROW_H) + BUFFER);
-  const count = Math.max(0, end - start);
 
-  // DOM 池按需增长，之后一直复用，滚动时不产生新节点
-  while (rowEls.length < count) {
-    const el = document.createElement('div');
-    el.className = 'row';
-    logRowsEl.appendChild(el);
-    rowEls.push(el);
+  // 先回收滚出视口的行节点，保留仍在视口内的原节点不重绘
+  for (const [idx, el] of mountedRows) {
+    if (idx < start || idx >= end) {
+      el.style.display = 'none';
+      mountedRows.delete(idx);
+      freeRowEls.push(el);
+    }
   }
 
-  for (let i = 0; i < rowEls.length; i++) {
-    const el = rowEls[i];
-    const idx = start + i;
-
-    if (idx >= end) {
-      el.style.display = 'none';
+  for (let idx = start; idx < end; idx++) {
+    const existing = mountedRows.get(idx);
+    if (existing) {
+      const isSelected = rows[idx].hash === selectedHash;
+      existing.classList.toggle('selected', isSelected);
+      existing.setAttribute('aria-selected', String(isSelected));
       continue;
     }
 
+    let el = freeRowEls.pop();
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'row';
+      logRowsEl.appendChild(el);
+    }
     el.style.display = '';
     el.style.transform = `translateY(${idx * ROW_H}px)`;
-
-    // 同一行内容未变则只同步选中态并跳过重绘，滚动时大部分行都不需要重建 DOM/SVG
-    const stamp = `${rowVersion}:${idx}`;
-    if (el.dataset.stamp === stamp) {
-      const isSelected = rows[idx].hash === selectedHash;
-      el.classList.toggle('selected', isSelected);
-      el.setAttribute('aria-selected', String(isSelected));
-      continue;
-    }
-    el.dataset.stamp = stamp;
     el.dataset.index = String(idx);
     fillRow(el, rows[idx]);
+    mountedRows.set(idx, el);
   }
 }
 
@@ -523,9 +535,7 @@ function selectCommit(row: LogRow, file = ''): void {
 }
 
 function syncSelectedRowClasses(): void {
-  for (const el of rowEls) {
-    if (el.style.display === 'none') continue;
-    const idx = Number(el.dataset.index);
+  for (const [idx, el] of mountedRows) {
     const isSelected = rows[idx]?.hash === selectedHash;
     el.classList.toggle('selected', isSelected);
     el.setAttribute('aria-selected', String(isSelected));
@@ -775,8 +785,11 @@ function setupSplitters(): void {
       const startSidebar = parseFloat(styles.getPropertyValue('--sidebar-w')) || 240;
       const startDetails = parseFloat(styles.getPropertyValue('--details-w')) || 340;
 
-      const onMove = (e: MouseEvent): void => {
-        const delta = e.clientX - startX;
+      let rafId = 0;
+      let latestClientX = startX;
+      const applyWidth = (): void => {
+        rafId = 0;
+        const delta = latestClientX - startX;
         if (gutter === 'left') {
           app.style.setProperty('--sidebar-w', `${clamp(startSidebar + delta, 150, 520)}px`);
         } else {
@@ -784,7 +797,16 @@ function setupSplitters(): void {
         }
       };
 
+      const onMove = (e: MouseEvent): void => {
+        latestClientX = e.clientX;
+        if (!rafId) rafId = requestAnimationFrame(applyWidth);
+      };
+
       const onUp = (): void => {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          applyWidth();
+        }
         window.removeEventListener('mousemove', onMove);
         window.removeEventListener('mouseup', onUp);
         document.body.classList.remove('resizing');

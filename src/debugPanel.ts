@@ -15,6 +15,7 @@ interface ConsoleEntry {
 const MAX_CONSOLE_LINES = 1000;
 const MAX_CONSOLE_SESSIONS = 4;
 const MAX_LINE_CHARS = 16384;
+const MAX_SESSION_LOG_CHARS = 2 * 1024 * 1024;
 
 export class DebugPanel
   implements vscode.WebviewViewProvider, vscode.Disposable
@@ -28,6 +29,8 @@ export class DebugPanel
   private generation = 0;
   private watches: string[] = [];
   private consoleLogs = new Map<string, ConsoleEntry[]>();
+  private consoleChars = new Map<string, number>();
+  private syncedLogsSessionId?: string;
   private activeSessionIds = new Set<string>();
   private pendingBatch: ConsoleEntry[] = [];
   private flushTimer?: ReturnType<typeof setTimeout>;
@@ -155,6 +158,7 @@ export class DebugPanel
       if (this.consoleLogs.size <= MAX_CONSOLE_SESSIONS) break;
       if (!this.activeSessionIds.has(sid)) {
         this.consoleLogs.delete(sid);
+        this.consoleChars.delete(sid);
       }
     }
   }
@@ -164,18 +168,29 @@ export class DebugPanel
     if (!list) {
       list = [];
       this.consoleLogs.set(sessionId, list);
+      this.consoleChars.set(sessionId, 0);
       this.pruneConsoleSessions();
     }
     list.push(entry);
+    let chars = (this.consoleChars.get(sessionId) || 0) + entry.text.length;
     if (list.length > MAX_CONSOLE_LINES) {
-      list.splice(0, list.length - MAX_CONSOLE_LINES);
+      const removed = list.splice(0, list.length - MAX_CONSOLE_LINES);
+      for (const item of removed) chars -= item.text.length;
     }
+    while (list.length > 1 && chars > MAX_SESSION_LOG_CHARS) {
+      const dropped = list.shift();
+      if (dropped) chars -= dropped.text.length;
+    }
+    this.consoleChars.set(sessionId, Math.max(0, chars));
     if (
       this.view?.visible &&
       (!vscode.debug.activeDebugSession ||
         vscode.debug.activeDebugSession.id === sessionId)
     ) {
       this.pendingBatch.push(entry);
+      if (this.pendingBatch.length > MAX_CONSOLE_LINES) {
+        this.pendingBatch.splice(0, this.pendingBatch.length - MAX_CONSOLE_LINES);
+      }
       if (!this.flushTimer) {
         this.flushTimer = setTimeout(() => {
           this.flushTimer = undefined;
@@ -686,7 +701,7 @@ details > summary > .var-row { display: inline-flex; width: calc(100% - 14px); }
         try {
           const session = vscode.debug.activeDebugSession;
           if (message.type === "ready" || message.action === "refresh") {
-            await this.refresh();
+            await this.refresh(undefined, message.type === "ready");
             return;
           }
           if (message.type === "openFile" && message.file) {
@@ -698,7 +713,10 @@ details > summary > .var-row { display: inline-flex; width: calc(100% - 14px); }
             return;
           }
           if (message.type === "clearConsole") {
-            if (session) this.consoleLogs.set(session.id, []);
+            if (session) {
+              this.consoleLogs.set(session.id, []);
+              this.consoleChars.set(session.id, 0);
+            }
             return;
           }
           if (message.type === "action") {
@@ -830,18 +848,19 @@ details > summary > .var-row { display: inline-flex; width: calc(100% - 14px); }
       view.onDidChangeVisibility(() => {
         if (view.visible) {
           this.clearPendingBatch();
-          void this.refresh();
+          void this.refresh(undefined, true);
         }
       }),
       view.onDidDispose(() => {
         if (this.view === view) {
           this.view = undefined;
+          this.syncedLogsSessionId = undefined;
           this.clearPendingBatch();
           this.clearViewDisposables();
         }
       }),
     );
-    void this.refresh();
+    void this.refresh(undefined, true);
   }
 
   private async openSource(filePath: string, line: number): Promise<void> {
@@ -866,14 +885,24 @@ details > summary > .var-row { display: inline-flex; width: calc(100% - 14px); }
     });
   }
 
-  private async refresh(switchTab?: "variables" | "console"): Promise<void> {
+  private async refresh(
+    switchTab?: "variables" | "console",
+    forceSyncLogs = false,
+  ): Promise<void> {
     const generation = ++this.generation;
     const session = vscode.debug.activeDebugSession;
     if (!this.view?.visible) return;
     this.watches = this.context.workspaceState.get("starttool.watches", this.watches);
-    const logs = session ? this.consoleLogs.get(session.id) || [] : [];
+    const currentSessionKey = session?.id ?? "";
+    const shouldSendLogs = forceSyncLogs || this.syncedLogsSessionId !== currentSessionKey;
+    const logs = shouldSendLogs
+      ? session
+        ? this.consoleLogs.get(session.id) || []
+        : []
+      : undefined;
 
     if (!session || !this.paused) {
+      if (shouldSendLogs) this.syncedLogsSessionId = currentSessionKey;
       this.view.webview.postMessage({
         type: "state",
         generation,
@@ -886,7 +915,7 @@ details > summary > .var-row { display: inline-flex; width: calc(100% - 14px); }
         frames: [],
         scopes: [],
         watches: [],
-        logs,
+        ...(logs !== undefined ? { logs } : {}),
         message: session
           ? "程序正在运行中；命中断点或点击暂停后在此查看线程、调用栈和变量，也可切换到「控制台」查看输出。"
           : "未启动调试。点击顶部或入口左侧的调试按钮启动会话。",
@@ -961,6 +990,7 @@ details > summary > .var-row { display: inline-flex; width: calc(100% - 14px); }
         }),
       );
       if (generation === this.generation) {
+        if (shouldSendLogs) this.syncedLogsSessionId = currentSessionKey;
         this.view.webview.postMessage({
           type: "state",
           generation,
@@ -975,7 +1005,7 @@ details > summary > .var-row { display: inline-flex; width: calc(100% - 14px); }
           frameId: this.frameId,
           scopes: loaded,
           watches,
-          logs,
+          ...(logs !== undefined ? { logs } : {}),
         });
       }
     } catch (error: any) {
@@ -993,5 +1023,8 @@ details > summary > .var-row { display: inline-flex; width: calc(100% - 14px); }
     this.clearViewDisposables();
     this.disposables.forEach((d) => d.dispose());
     this.consoleLogs.clear();
+    this.consoleChars.clear();
+    this.activeSessionIds.clear();
+    this.syncedLogsSessionId = undefined;
   }
 }

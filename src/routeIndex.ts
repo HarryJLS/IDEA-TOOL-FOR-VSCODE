@@ -52,14 +52,73 @@ export class RouteScanCancelled extends Error {}
 
 /** No filesystem or VS Code dependencies; builds only when explicitly requested. */
 export class RouteIndex {
-  private cache = new Map<string, { version: string; analysis: FileRouteAnalysis }>();
+  private cache = new Map<string, { version: string; root: string; analysis: FileRouteAnalysis }>();
+  private rootRoutes = new Map<string, RouteEntry[]>();
+  private lastLimited = false;
+  private lastSkippedCount = 0;
 
   clear(): void {
     this.cache.clear();
+    this.rootRoutes.clear();
+    this.lastLimited = false;
+    this.lastSkippedCount = 0;
   }
 
   invalidate(file: string): void {
     this.cache.delete(file);
+  }
+
+  hasFile(file: string): boolean {
+    return this.cache.has(file);
+  }
+
+  /** Incrementally re-parse only the changed files and re-resolve only their workspace roots. */
+  async refreshFiles(
+    changes: readonly RouteFile[],
+    readFile: RouteIndexSource["readFile"],
+    token: RouteScanToken,
+  ): Promise<RouteIndexResult> {
+    const checkCancelled = () => {
+      if (token.isCancellationRequested) throw new RouteScanCancelled();
+    };
+    checkCancelled();
+    const affectedRoots = new Set<string>();
+    const updates = new Map<string, { version: string; root: string; analysis: FileRouteAnalysis } | null>();
+    for (const { file, root } of changes) {
+      checkCancelled();
+      affectedRoots.add(root);
+      try {
+        const snapshot = await readFile(file, undefined);
+        checkCancelled();
+        const analysis = parseFileRoutes(file, snapshot.text ?? "");
+        updates.set(file, { version: snapshot.version, root, analysis });
+      } catch (error) {
+        checkCancelled();
+        if (error instanceof RouteScanCancelled) throw error;
+        updates.set(file, null);
+      }
+    }
+    checkCancelled();
+    for (const [file, entry] of updates) {
+      if (entry) this.cache.set(file, entry);
+      else this.cache.delete(file);
+    }
+    for (const root of affectedRoots) {
+      checkCancelled();
+      const analyses: FileRouteAnalysis[] = [];
+      for (const entry of this.cache.values()) {
+        if (entry.root === root) analyses.push(entry.analysis);
+      }
+      if (analyses.length) this.rootRoutes.set(root, resolveWorkspaceRoutes(analyses));
+      else this.rootRoutes.delete(root);
+    }
+    const routes = [...this.rootRoutes.values()].flat();
+    return {
+      routes,
+      fileCount: this.cache.size,
+      skippedCount: this.lastSkippedCount,
+      limited: this.lastLimited,
+    };
   }
 
   async scan(source: RouteIndexSource, token: RouteScanToken, maxFiles = 20000): Promise<RouteIndexResult> {
@@ -71,21 +130,31 @@ export class RouteIndex {
     checkCancelled();
     const unique = [...new Map(listed.map((item) => [item.file, item])).values()];
     const files = unique.slice(0, maxFiles);
-    const nextCache = new Map<string, { version: string; analysis: FileRouteAnalysis }>();
+    const nextCache = new Map<string, { version: string; root: string; analysis: FileRouteAnalysis }>();
     let cursor = 0;
+    let parsedSinceYield = 0;
     let skippedCount = 0;
-    await Promise.all(Array.from({ length: Math.min(8, files.length) }, async () => {
+    const concurrency = Math.min(32, files.length);
+    await Promise.all(Array.from({ length: concurrency }, async () => {
       while (cursor < files.length) {
         checkCancelled();
-        const { file } = files[cursor++];
+        const { file, root } = files[cursor++];
         const cached = this.cache.get(file);
         try {
           const snapshot = await source.readFile(file, cached?.version);
           checkCancelled();
-          const analysis = snapshot.text === undefined && cached?.version === snapshot.version
-            ? cached.analysis
-            : parseFileRoutes(file, snapshot.text ?? "");
-          nextCache.set(file, { version: snapshot.version, analysis });
+          let analysis: FileRouteAnalysis;
+          if (snapshot.text === undefined && cached?.version === snapshot.version) {
+            analysis = cached.analysis;
+          } else {
+            analysis = parseFileRoutes(file, snapshot.text ?? "");
+            if (++parsedSinceYield >= 128) {
+              parsedSinceYield = 0;
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              checkCancelled();
+            }
+          }
+          nextCache.set(file, { version: snapshot.version, root, analysis });
         } catch (error) {
           checkCancelled();
           if (error instanceof RouteScanCancelled) throw error;
@@ -99,13 +168,23 @@ export class RouteIndex {
     for (const { file, root } of files) {
       const entry = nextCache.get(file);
       if (!entry) continue;
-      const group = groups.get(root) ?? [];
+      let group = groups.get(root);
+      if (!group) { group = []; groups.set(root, group); }
       group.push(entry.analysis);
-      groups.set(root, group);
     }
-    const routes = [...groups.values()].flatMap(resolveWorkspaceRoutes);
+    const nextRootRoutes = new Map<string, RouteEntry[]>();
+    const routes: RouteEntry[] = [];
+    for (const [root, group] of groups) {
+      checkCancelled();
+      const resolved = resolveWorkspaceRoutes(group);
+      nextRootRoutes.set(root, resolved);
+      routes.push(...resolved);
+    }
     checkCancelled();
     this.cache = nextCache;
-    return { routes, fileCount: nextCache.size, skippedCount, limited: unique.length > maxFiles };
+    this.rootRoutes = nextRootRoutes;
+    this.lastSkippedCount = skippedCount;
+    this.lastLimited = unique.length > maxFiles;
+    return { routes, fileCount: nextCache.size, skippedCount, limited: this.lastLimited };
   }
 }

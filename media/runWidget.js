@@ -9,6 +9,11 @@ const icons = {
   stop: '<svg viewBox="0 0 20 20"><rect x="4" y="4" width="12" height="12" rx="1" fill="currentColor" stroke="none"/></svg>',
 };
 let state = { configs: [], selected: "__file", runningIds: [], parallelIds: [] };
+let lastRunIcon = "";
+// Static toolbar icons initialized once instead of re-parsing SVG on every state update.
+$("build").innerHTML = icons.build;
+$("debug").innerHTML = icons.debug;
+$("stop").innerHTML = icons.stop;
 function action(id, name) {
   $("menu").classList.add("hidden");
   $("chooser").setAttribute("aria-expanded", "false");
@@ -25,20 +30,7 @@ function button(title, callback, icon) {
   b.addEventListener("click", callback);
   return b;
 }
-function render() {
-  $("build").innerHTML = icons.build;
-  const selected = state.configs.find((c) => c.id === state.selected);
-  $("name").textContent = selected?.name || "当前文件";
-  $("icon").textContent = state.runningIds.includes(state.selected) ? "●" : "◉";
-  const rerun = state.runningIds.includes(state.selected) && !state.parallelIds.includes(state.selected);
-  $("run").innerHTML = icons[rerun ? "rerun" : "run"];
-  $("run").title = rerun ? "重新运行" : "运行";
-  $("run").setAttribute("aria-label", $("run").title);
-  $("debug").innerHTML = icons.debug;
-  $("stop").disabled = !state.runningCount;
-  $("stop").innerHTML = icons.stop;
-  $("stop").title = !state.runningCount ? "停止 / 终止进程（暂无运行进程）" : state.stopTarget ? `终止 ${state.stopTarget} 的进程` : "终止所有运行中的进程";
-  $("stop").setAttribute("aria-label", $("stop").title);
+function renderMenu() {
   const menu = $("menu");
   menu.replaceChildren();
   for (const c of [...state.configs, { id: "__file", name: "当前文件" }]) {
@@ -70,13 +62,33 @@ function render() {
     menu.append(b);
   }
 }
+function render() {
+  const selected = state.configs.find((c) => c.id === state.selected);
+  $("name").textContent = selected?.name || "当前文件";
+  $("icon").textContent = state.runningIds.includes(state.selected) ? "●" : "◉";
+  const rerun = state.runningIds.includes(state.selected) && !state.parallelIds.includes(state.selected);
+  const nextRunIcon = rerun ? "rerun" : "run";
+  if (nextRunIcon !== lastRunIcon) {
+    lastRunIcon = nextRunIcon;
+    $("run").innerHTML = icons[nextRunIcon];
+  }
+  $("run").title = rerun ? "重新运行" : "运行";
+  $("run").setAttribute("aria-label", $("run").title);
+  $("stop").disabled = !state.runningCount;
+  $("stop").title = !state.runningCount ? "停止 / 终止进程（暂无运行进程）" : state.stopTarget ? `终止 ${state.stopTarget} 的进程` : "终止所有运行中的进程";
+  $("stop").setAttribute("aria-label", $("stop").title);
+  if (!$("menu").classList.contains("hidden")) {
+    renderMenu();
+  }
+}
 $("build").addEventListener("click", () => {
   $("error").textContent = "";
   vscode.postMessage({ type: "build" });
 });
 $("chooser").addEventListener("click", () => {
-  const open = $("menu").classList.toggle("hidden");
-  $("chooser").setAttribute("aria-expanded", String(!open));
+  const hidden = $("menu").classList.toggle("hidden");
+  $("chooser").setAttribute("aria-expanded", String(!hidden));
+  if (!hidden) renderMenu();
 });
 $("run").addEventListener("click", () => action(state.selected, state.runningIds.includes(state.selected) && !state.parallelIds.includes(state.selected) ? "rerun" : "run"));
 $("debug").addEventListener("click", () => action(state.selected, "debug"));

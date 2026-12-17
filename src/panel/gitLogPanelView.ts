@@ -210,14 +210,10 @@ export class GitLogPanelViewProvider implements vscode.WebviewViewProvider, vsco
       this.host.onDidReceiveMessage((msg) => {
         if (msg.type === 'ready') this.onPageReady();
       }),
-      view.onDidChangeVisibility(
-        () => {
-          // 页面逻辑被编辑器标签页接管后已结束，面板里只剩无人响应的页面；切回来时按当前工作区重建
-          if (view.visible && !this.disposed && !GitLogPanel.isHosting(this.host)) void this.autoOpen();
-        },
-        undefined,
-        this.viewDisposables,
-      ),
+      view.onDidChangeVisibility(() => {
+        // 页面逻辑被编辑器标签页接管后已结束，面板里只剩无人响应的页面；切回来时按当前工作区重建
+        if (view.visible && !this.disposed && !GitLogPanel.isHosting(this.host)) void this.autoOpen();
+      }),
     );
   }
 

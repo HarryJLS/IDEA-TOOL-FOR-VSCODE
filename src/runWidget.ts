@@ -69,7 +69,6 @@ svg{width:18px;height:18px;vertical-align:middle;fill:none;stroke:currentColor;s
         }
       }),
     );
-    this.update();
   }
 
   update(): void {

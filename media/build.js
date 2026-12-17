@@ -652,12 +652,27 @@ $("btnCollapseAll").addEventListener("click", () => {
   expanded.clear();
   render();
 });
-$("search").addEventListener("input", render);
+let searchTimer = 0;
+$("search").addEventListener("input", () => {
+  if (searchTimer) clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    searchTimer = 0;
+    render();
+  }, 120);
+});
 
 window.addEventListener("message", ({ data }) => {
   if (data.type === "loading") {
     state.loading = !!data.loading;
     render();
+    return;
+  }
+  if (data.type === "status") {
+    state.skipTests = !!data.skipTests;
+    state.runningCount = data.runningCount || 0;
+    $("btnSkipTests").classList.toggle("active", state.skipTests);
+    $("skipBadge").classList.toggle("hidden", !state.skipTests);
+    $("btnStop").disabled = !state.runningCount;
     return;
   }
   if (data.type === "error") {

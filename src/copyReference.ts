@@ -351,17 +351,14 @@ function goPackageFromPath(context: ReferenceContext): string | undefined {
   return relative.split(path.sep).filter(Boolean).join("/") || undefined;
 }
 
+const GO_RECEIVER_FUNC_RE = /^func\s*\(\s*\w+\s+(\*?)([\w$]+(?:\[[^\]]*\])?)\s*\)/;
+const GO_RECEIVER_CALL_RE = /^\(\s*(\*?)([\w$]+(?:\[[^\]]*\])?)\s*\)\s*\.\s*\w+/;
+
 function goReceiverType(
   detail: string | undefined,
 ): { name: string; pointer: boolean } | undefined {
-  const type = String.raw`[\w$]+(?:\[[^\]]*\])?`;
-  const match =
-    new RegExp(String.raw`^func\s*\(\s*\w+\s+(\*?)(${type})\s*\)`).exec(
-      detail || "",
-    ) ||
-    new RegExp(String.raw`^\(\s*(\*?)(${type})\s*\)\s*\.\s*\w+`).exec(
-      detail || "",
-    );
+  const input = detail || "";
+  const match = GO_RECEIVER_FUNC_RE.exec(input) || GO_RECEIVER_CALL_RE.exec(input);
   if (!match) return undefined;
   return { name: match[2], pointer: match[1] === "*" };
 }
@@ -712,11 +709,19 @@ export function buildFileReference(context: ReferenceContext): string {
   }
 }
 
-function blankRange(chars: string[], from: number, to: number): void {
-  for (let i = from; i < to && i < chars.length; i++) {
-    // Keep line breaks so offsets still map to the original document.
-    if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " ";
+function blankSlicePreservingNewlines(text: string, from: number, to: number): string {
+  let out = "";
+  let runStart = from;
+  for (let i = from; i < to; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 10 || code === 13) {
+      if (i > runStart) out += " ".repeat(i - runStart);
+      out += text[i];
+      runStart = i + 1;
+    }
   }
+  if (to > runStart) out += " ".repeat(to - runStart);
+  return out;
 }
 
 /**
@@ -725,66 +730,87 @@ function blankRange(chars: string[], from: number, to: number): void {
  * braces inside literals.
  */
 export function maskCodeLiterals(text: string): string {
-  const chars = text.split("");
-  const length = chars.length;
+  const chunks: string[] = [];
+  const length = text.length;
+  let segStart = 0;
   let i = 0;
   while (i < length) {
-    const char = chars[i];
-    if (char === "/" && chars[i + 1] === "/") {
-      let end = i + 2;
-      while (end < length && chars[end] !== "\n") end++;
-      blankRange(chars, i, end);
-      i = end;
-      continue;
+    const code = text.charCodeAt(i);
+    // '/' = 47, '*' = 42
+    if (code === 47 && i + 1 < length) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 47) {
+        let end = i + 2;
+        while (end < length && text.charCodeAt(end) !== 10) end++;
+        if (i > segStart) chunks.push(text.slice(segStart, i));
+        chunks.push(blankSlicePreservingNewlines(text, i, end));
+        i = end;
+        segStart = end;
+        continue;
+      }
+      if (next === 42) {
+        const close = text.indexOf("*/", i + 2);
+        const end = close === -1 ? length : close + 2;
+        if (i > segStart) chunks.push(text.slice(segStart, i));
+        chunks.push(blankSlicePreservingNewlines(text, i, end));
+        i = end;
+        segStart = end;
+        continue;
+      }
     }
-    if (char === "/" && chars[i + 1] === "*") {
-      const close = text.indexOf("*/", i + 2);
-      const end = close === -1 ? length : close + 2;
-      blankRange(chars, i, end);
-      i = end;
-      continue;
-    }
-    if (char === '"') {
+    // '"' = 34
+    if (code === 34) {
       // Java text blocks and Kotlin raw strings.
-      if (chars[i + 1] === '"' && chars[i + 2] === '"') {
+      if (i + 2 < length && text.charCodeAt(i + 1) === 34 && text.charCodeAt(i + 2) === 34) {
         const close = text.indexOf('"""', i + 3);
         const end = close === -1 ? length : close + 3;
-        blankRange(chars, i, end);
+        if (i > segStart) chunks.push(text.slice(segStart, i));
+        chunks.push(blankSlicePreservingNewlines(text, i, end));
         i = end;
+        segStart = end;
         continue;
       }
       let end = i + 1;
       while (end < length) {
-        if (chars[end] === "\\") {
+        const c = text.charCodeAt(end);
+        if (c === 92) {
           end += 2;
           continue;
         }
-        if (chars[end] === '"' || chars[end] === "\n") break;
+        if (c === 34 || c === 10) break;
         end++;
       }
-      const stop = end < length && chars[end] === '"' ? end + 1 : end;
-      blankRange(chars, i, stop);
+      const stop = end < length && text.charCodeAt(end) === 34 ? end + 1 : end;
+      if (i > segStart) chunks.push(text.slice(segStart, i));
+      chunks.push(blankSlicePreservingNewlines(text, i, stop));
       i = stop;
+      segStart = stop;
       continue;
     }
-    if (char === "'") {
+    // "'" = 39
+    if (code === 39) {
       let end = i + 1;
       while (end < length) {
-        if (chars[end] === "\\") {
+        const c = text.charCodeAt(end);
+        if (c === 92) {
           end += 2;
           continue;
         }
-        if (chars[end] === "'" || chars[end] === "\n") break;
+        if (c === 39 || c === 10) break;
         end++;
       }
-      const stop = end < length && chars[end] === "'" ? end + 1 : end;
-      blankRange(chars, i, stop);
+      const stop = end < length && text.charCodeAt(end) === 39 ? end + 1 : end;
+      if (i > segStart) chunks.push(text.slice(segStart, i));
+      chunks.push(blankSlicePreservingNewlines(text, i, stop));
       i = stop;
+      segStart = stop;
       continue;
     }
     i++;
   }
-  return chars.join("");
+  if (segStart === 0) return text;
+  if (segStart < length) chunks.push(text.slice(segStart));
+  return chunks.join("");
 }
 
 function statementStart(masked: string, brace: number): number {
@@ -1034,17 +1060,14 @@ function blocklessDeclarationAtWord(
 ): RefSymbol | undefined {
   const start = statementStart(masked, offset);
   let end = offset;
+  const declKeywordY = /(?:fun|def|class|object|interface|trait|val|var)\b/y;
+  const checkDeclKeyword = language === "kotlin" || language === "scala";
   while (end < masked.length) {
     const char = masked[end];
     if (char === ";" || char === "{" || char === "}") break;
-    if (
-      (language === "kotlin" || language === "scala") &&
-      end > offset &&
-      /^(?:fun|def|class|object|interface|trait|val|var)\b/.test(
-        masked.slice(end),
-      )
-    ) {
-      break;
+    if (checkDeclKeyword && end > offset) {
+      declKeywordY.lastIndex = end;
+      if (declKeywordY.test(masked)) break;
     }
     end++;
   }

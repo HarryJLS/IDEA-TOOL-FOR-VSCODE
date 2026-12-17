@@ -206,10 +206,9 @@ async function directoryExists(dir: string): Promise<boolean> {
 /** 找出当前工作区里的全部 Git 仓库根目录；多个文件夹同属一个仓库时只算一个 */
 async function listRepositories(): Promise<string[]> {
   const folders = vscode.workspace.workspaceFolders ?? [];
-
+  const resolved = await Promise.all(folders.map((folder) => resolveGitRoot(folder.uri.fsPath)));
   const roots: string[] = [];
-  for (const folder of folders) {
-    const root = await resolveGitRoot(folder.uri.fsPath);
+  for (const root of resolved) {
     if (root && !roots.includes(root)) roots.push(root);
   }
   return roots;

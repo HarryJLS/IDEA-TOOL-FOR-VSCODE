@@ -182,13 +182,15 @@ export function joinRoutePaths(...parts: Array<string | undefined>): string {
   return normalizeRoutePath("/" + nonEmpty.join("/"));
 }
 
+export type ConstantLookup = Record<string, string> | ((key: string) => string | undefined);
+
 /**
  * Resolve a simple string expression (quoted literals, constant names, and `+`
  * concatenation) using a local + optional global constant table.
  */
 export function resolveStringExpression(
   expr: string,
-  constants: Record<string, string>,
+  constants: ConstantLookup,
 ): { value: string; resolved: boolean } {
   const trimmed = expr.trim();
   if (!trimmed) return { value: "", resolved: true };
@@ -245,17 +247,32 @@ export function resolveStringExpression(
 
 function lookupConstant(
   key: string,
-  constants: Record<string, string>,
+  constants: ConstantLookup,
 ): string | undefined {
+  if (typeof constants === "function") {
+    const direct = constants(key);
+    if (direct !== undefined) return direct;
+    const lastDot = key.lastIndexOf(".");
+    if (lastDot > 0) {
+      const prevDot = key.lastIndexOf(".", lastDot - 1);
+      if (prevDot >= 0) {
+        return constants(key.slice(prevDot + 1));
+      }
+    }
+    return undefined;
+  }
   if (Object.prototype.hasOwnProperty.call(constants, key)) {
     return constants[key];
   }
   // Try short member lookup for e.g. com.acme.ApiConst.V1 -> ApiConst.V1
-  const segments = key.split(".");
-  if (segments.length >= 2) {
-    const tail2 = `${segments[segments.length - 2]}.${segments[segments.length - 1]}`;
-    if (Object.prototype.hasOwnProperty.call(constants, tail2)) {
-      return constants[tail2];
+  const lastDot = key.lastIndexOf(".");
+  if (lastDot > 0) {
+    const prevDot = key.lastIndexOf(".", lastDot - 1);
+    if (prevDot >= 0) {
+      const tail2 = key.slice(prevDot + 1);
+      if (Object.prototype.hasOwnProperty.call(constants, tail2)) {
+        return constants[tail2];
+      }
     }
   }
   return undefined;
@@ -469,32 +486,62 @@ export function resolveWorkspaceRoutes(
     return best;
   };
   const ambiguousConstants = new Map<string, Array<{ file: string; value: string }>>();
-  const constantKeysByPrefix = new Map<string, string[]>();
   for (const [key, candidates] of constantCandidates) {
-    const values = new Set(candidates.map((candidate) => candidate.value));
-    if (values.size === 1) globalConstants[key] = candidates[0].value;
+    let firstValue: string | undefined;
+    let uniform = true;
+    for (let idx = 0; idx < candidates.length; idx++) {
+      if (idx === 0) firstValue = candidates[0].value;
+      else if (candidates[idx].value !== firstValue) { uniform = false; break; }
+    }
+    if (uniform && firstValue !== undefined) globalConstants[key] = firstValue;
     else ambiguousConstants.set(key, candidates);
-    const segments = key.split(".");
-    for (let length = 1; length < segments.length; length++) {
-      const prefix = segments.slice(0, length).join(".");
-      const keys = constantKeysByPrefix.get(prefix) ?? [];
-      keys.push(key);
-      constantKeysByPrefix.set(prefix, keys);
-    }
   }
-  const getConstants = (analysis: FileRouteAnalysis): Record<string, string> => {
-    const constants = { ...globalConstants };
-    for (const [key, candidates] of ambiguousConstants) {
+  const constantLookupCache = new Map<string, (key: string) => string | undefined>();
+  const getConstants = (analysis: FileRouteAnalysis): ((key: string) => string | undefined) => {
+    const cached = constantLookupCache.get(analysis.file);
+    if (cached) return cached;
+    const resolved = new Map<string, string | undefined>();
+    const aliases = analysis.constantAliases;
+    const resolveBase = (key: string): string | undefined => {
+      if (Object.prototype.hasOwnProperty.call(globalConstants, key)) return globalConstants[key];
+      const candidates = ambiguousConstants.get(key);
+      if (!candidates) return undefined;
       const best = closest(analysis.file, candidates);
-      if (new Set(best.map((candidate) => candidate.value)).size === 1) constants[key] = best[0].value;
-    }
-    for (const [alias, qualified] of Object.entries(analysis.constantAliases ?? {})) {
-      if (constants[qualified] !== undefined) constants[alias] = constants[qualified];
-      for (const key of constantKeysByPrefix.get(qualified) ?? []) {
-        if (constants[key] !== undefined) constants[alias + key.slice(qualified.length)] = constants[key];
+      if (!best.length) return undefined;
+      const val = best[0].value;
+      for (let i = 1; i < best.length; i++) {
+        if (best[i].value !== val) return undefined;
       }
-    }
-    return { ...constants, ...analysis.constants };
+      return val;
+    };
+    const lookup = (key: string): string | undefined => {
+      if (resolved.has(key)) return resolved.get(key);
+      if (Object.prototype.hasOwnProperty.call(analysis.constants, key)) {
+        const local = analysis.constants[key];
+        resolved.set(key, local);
+        return local;
+      }
+      let value: string | undefined;
+      if (aliases) {
+        if (Object.prototype.hasOwnProperty.call(aliases, key)) {
+          value = resolveBase(aliases[key]);
+        }
+        if (value === undefined) {
+          for (let dot = key.lastIndexOf("."); dot > 0; dot = key.lastIndexOf(".", dot - 1)) {
+            const prefix = key.slice(0, dot);
+            if (Object.prototype.hasOwnProperty.call(aliases, prefix)) {
+              value = resolveBase(aliases[prefix] + key.slice(dot));
+              if (value !== undefined) break;
+            }
+          }
+        }
+      }
+      if (value === undefined) value = resolveBase(key);
+      resolved.set(key, value);
+      return value;
+    };
+    constantLookupCache.set(analysis.file, lookup);
+    return lookup;
   };
   const getClass = (analysis: FileRouteAnalysis, name: string) => {
     const qualified = analysis.constantAliases?.[name] ?? name;
@@ -602,7 +649,7 @@ export function resolveWorkspaceRoutes(
 
   const edges: MountEdge[] = [];
   for (const a of all) {
-    let constants: Record<string, string> | undefined;
+    let constants: ConstantLookup | undefined;
     for (const rawMount of a.mounts) {
       const resolvedPrefix = rawMount.unresolvedPrefixParts?.map((expr) => resolveStringExpression(expr, constants ??= getConstants(a)));
       if (resolvedPrefix?.some((part) => !part.resolved)) continue;
@@ -675,7 +722,11 @@ export function resolveWorkspaceRoutes(
   const targets = new Set(edges.map((edge) => `${edge.targetFile}::${edge.targetKey}`));
   const outgoing = new Map<string, MountEdge[]>();
   for (const edge of edges) {
-    for (const key of parentKeys(edge)) outgoing.set(key, [...(outgoing.get(key) ?? []), edge]);
+    for (const key of parentKeys(edge)) {
+      let list = outgoing.get(key);
+      if (!list) { list = []; outgoing.set(key, list); }
+      list.push(edge);
+    }
   }
   // Traverse from root mounts only, retaining the ancestry to stop cycles without
   // truncating valid deep chains or emitting an intermediate router as a root.
@@ -701,6 +752,10 @@ export function resolveWorkspaceRoutes(
   // Emit deduplicated RouteEntry list
   const result: RouteEntry[] = [];
   const seen = new Set<string>();
+  const normalizedServicePrefixes = servicePrefixes.map((sp) => ({
+    ...sp,
+    normDir: sp.dir.replace(/\\/g, "/").replace(/\/+$/, ""),
+  }));
 
   for (const a of all) {
     const ext = path.extname(a.file).toLowerCase();
@@ -710,8 +765,10 @@ export function resolveWorkspaceRoutes(
         : /\.[cm]?[jt]sx?$/.test(ext)
           ? "ts"
           : "other";
-    const servicePrefix = findApplicableServicePrefix(a.file, langGroup, servicePrefixes);
-    let constants: Record<string, string> | undefined;
+    const servicePrefix = normalizedServicePrefixes.length
+      ? findApplicableServicePrefix(a.file, langGroup, normalizedServicePrefixes)
+      : undefined;
+    let constants: ConstantLookup | undefined;
 
     for (const raw of a.routes) {
       // Re-resolve cross-file constants if needed
@@ -808,12 +865,16 @@ export function resolveWorkspaceRoutes(
 
   result.sort(
     (a, b) =>
-      a.fullPath.localeCompare(b.fullPath) ||
-      a.method.localeCompare(b.method) ||
-      a.file.localeCompare(b.file) ||
+      compareAscii(a.fullPath, b.fullPath) ||
+      compareAscii(a.method, b.method) ||
+      compareAscii(a.file, b.file) ||
       a.line - b.line,
   );
   return result;
+}
+
+function compareAscii(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function buildTsFileLookup(all: FileRouteAnalysis[]): Map<string, string> {
@@ -911,18 +972,22 @@ function selectBestGoTarget(
   return candidates;
 }
 
+interface NormalizedServicePrefix extends ServicePrefix {
+  normDir: string;
+}
+
 function findApplicableServicePrefix(
   file: string,
   langGroup: "jvm" | "ts" | "other",
-  prefixes: ServicePrefix[],
+  prefixes: NormalizedServicePrefix[],
 ): string | undefined {
-  let best: ServicePrefix | undefined;
+  let best: NormalizedServicePrefix | undefined;
   const normFile = file.replace(/\\/g, "/");
   for (const sp of prefixes) {
     if (sp.language !== "any" && sp.language !== langGroup) continue;
-    const normDir = sp.dir.replace(/\\/g, "/").replace(/\/+$/, "");
+    const normDir = sp.normDir;
     if (normFile === normDir || normFile.startsWith(normDir + "/")) {
-      if (!best || normDir.length > best.dir.replace(/\\/g, "/").length) {
+      if (!best || normDir.length > best.normDir.length) {
         best = sp;
       }
     }
@@ -1023,39 +1088,110 @@ export function classifyRouteSegment(
   return "literal";
 }
 
-function scoreSegmentPair(querySeg: string, routeSegRaw: string): number {
-  const routeSeg = routeSegRaw.toLowerCase();
-  const kind = classifyRouteSegment(routeSeg);
+interface PreparedSegment {
+  lower: string;
+  kind: "literal" | "param" | "wildcard";
+  optionalParam: boolean;
+  inlineRe?: RegExp;
+}
+
+interface PreparedPath {
+  lower: string;
+  segments: PreparedSegment[];
+  hasDynamicLength: boolean;
+}
+
+interface PreparedRoute {
+  path: PreparedPath;
+  fullPath: PreparedPath;
+  pathSegStrings: string[];
+  containerLower: string;
+  handlerLower: string;
+  fileBaseLower: string;
+  fwLower: string;
+}
+
+const preparedRouteCache = new WeakMap<RouteEntry, PreparedRoute>();
+
+function prepareSegment(raw: string): PreparedSegment {
+  const lower = raw.toLowerCase();
+  const kind = classifyRouteSegment(lower);
+  const optionalParam = kind === "param" && lower.endsWith("?");
+  let inlineRe: RegExp | undefined;
+  if (
+    kind === "param" &&
+    (/\{[^}]+\}|<[^>]+>/.test(lower) && !lower.startsWith("{") && !lower.startsWith("<"))
+  ) {
+    const regexStr =
+      "^" +
+      lower
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        .replace(/\\\{[^}]+\\\}/g, "[^/]+")
+        .replace(/<[^>]+>/g, "[^/]+") +
+      "$";
+    inlineRe = new RegExp(regexStr, "i");
+  }
+  return { lower, kind, optionalParam, inlineRe };
+}
+
+function preparePath(rawPath: string): PreparedPath {
+  const lower = rawPath.toLowerCase();
+  const parts = lower.split("/").filter(Boolean);
+  const segments = parts.map(prepareSegment);
+  let hasDynamicLength = false;
+  for (const seg of segments) {
+    if (seg.kind === "wildcard" || seg.optionalParam) {
+      hasDynamicLength = true;
+      break;
+    }
+  }
+  return { lower, segments, hasDynamicLength };
+}
+
+function getPreparedRoute(route: RouteEntry): PreparedRoute {
+  let prepared = preparedRouteCache.get(route);
+  if (prepared) return prepared;
+  const pathPrep = preparePath(route.path);
+  const fullPathPrep = route.fullPath === route.path ? pathPrep : preparePath(route.fullPath);
+  prepared = {
+    path: pathPrep,
+    fullPath: fullPathPrep,
+    pathSegStrings: pathPrep.lower.split("/"),
+    containerLower: (route.container || "").toLowerCase(),
+    handlerLower: (route.handler || "").toLowerCase(),
+    fileBaseLower: path.basename(route.file).toLowerCase(),
+    fwLower: route.framework.toLowerCase(),
+  };
+  preparedRouteCache.set(route, prepared);
+  return prepared;
+}
+
+function scorePreparedSegment(
+  querySeg: string,
+  queryIsParam: boolean,
+  routeSeg: PreparedSegment,
+): number {
+  const kind = routeSeg.kind;
+  const lower = routeSeg.lower;
 
   if (kind === "literal") {
-    if (querySeg === routeSeg) return 100;
-    if (routeSeg.startsWith(querySeg)) return 75;
-    if (routeSeg.includes(querySeg)) return 55;
-    if (isSubsequence(querySeg, routeSeg)) return 35;
+    if (querySeg === lower) return 100;
+    if (lower.startsWith(querySeg)) return 75;
+    if (lower.includes(querySeg)) return 55;
+    if (isSubsequence(querySeg, lower)) return 35;
     return 0;
   }
 
   if (kind === "param") {
-    // If the user explicitly typed a param placeholder, match cleanly
-    if (classifyRouteSegment(querySeg) === "param") {
-      return querySeg === routeSeg ? 95 : 85;
+    if (queryIsParam) {
+      return querySeg === lower ? 95 : 85;
     }
-    // Check inline prefix/suffix template like "user-{id}"
-    if (/\{[^}]+\}|<[^>]+>/.test(routeSeg) && !routeSeg.startsWith("{") && !routeSeg.startsWith("<")) {
-      const regexStr =
-        "^" +
-        routeSeg
-          .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-          .replace(/\\\{[^}]+\\\}/g, "[^/]+")
-          .replace(/<[^>]+>/g, "[^/]+") +
-        "$";
-      return new RegExp(regexStr, "i").test(querySeg) ? 90 : 0;
+    if (routeSeg.inlineRe) {
+      return routeSeg.inlineRe.test(querySeg) ? 90 : 0;
     }
-    // Concrete path value like "12345" matches {id} / :id / <int:id>
     return querySeg.length > 0 ? 82 : 0;
   }
 
-  // wildcard
   return 70;
 }
 
@@ -1070,18 +1206,15 @@ function isSubsequence(needle: string, haystack: string): boolean {
 
 /**
  * Score a path-like query against a single normalized candidate route path.
- * Supports:
- * - exact full-path match (literal or concrete values matching {id}/:id/<id>)
- * - prefix/suffix/contiguous sub-path match (e.g. "users/123/profile")
- * - wildcard segments (*, **, *path, <path:sub>)
- * - substring & fuzzy subsequence fallback
  */
 function scorePathAgainstCandidate(
   parsed: ParsedRouteQuery,
-  candidatePath: string,
+  normQuery: string,
+  cleanQueryPath: string,
+  queryIsParam: boolean[],
+  candidate: PreparedPath,
 ): number {
-  const normQuery = parsed.query.toLowerCase().replace(/\/{2,}/g, "/");
-  const normCandidate = candidatePath.toLowerCase();
+  const normCandidate = candidate.lower;
 
   // Root path query "/"
   if (parsed.segments.length === 0) {
@@ -1090,30 +1223,28 @@ function scorePathAgainstCandidate(
   }
 
   // Direct literal exact match (highest priority)
-  const cleanQueryPath = normalizeRoutePath(normQuery);
   if (cleanQueryPath === normCandidate) {
     return 1200;
   }
 
-  const routeSegs = normCandidate.split("/").filter(Boolean);
+  const routeSegs = candidate.segments;
   const querySegs = parsed.segments;
 
-  // 1. Full structural match (same length or ending with wildcard)
-  const fullScore = matchFullSegments(querySegs, routeSegs);
+  // 1. Full structural match (same length or ending with wildcard/optional)
+  const fullScore = matchFullSegments(querySegs, queryIsParam, routeSegs, candidate.hasDynamicLength);
   if (fullScore > 0) {
     return 950 + fullScore;
   }
 
   // 2. Contiguous subsequence of segments (prefix, suffix, or inner slice)
-  // e.g. query "users/123/profile" matching "/api/v1/users/{id}/profile"
-  // or query "/api/v1/users" matching "/api/v1/users/{id}/profile"
   if (querySegs.length <= routeSegs.length) {
     let bestWindow = 0;
+    const startsWithSlash = parsed.query.startsWith("/");
     for (let start = 0; start <= routeSegs.length - querySegs.length; start++) {
       let total = 0;
       let ok = true;
       for (let j = 0; j < querySegs.length; j++) {
-        const s = scoreSegmentPair(querySegs[j], routeSegs[start + j]);
+        const s = scorePreparedSegment(querySegs[j], queryIsParam[j], routeSegs[start + j]);
         if (s === 0) {
           ok = false;
           break;
@@ -1122,8 +1253,6 @@ function scorePathAgainstCandidate(
       }
       if (ok) {
         const avg = total / querySegs.length;
-        // Prefer matches anchored at the start (when query starts with '/') or end
-        const startsWithSlash = parsed.query.startsWith("/");
         let bonus = 0;
         if (start === 0) bonus += startsWithSlash ? 90 : 50;
         if (start + querySegs.length === routeSegs.length) bonus += 60;
@@ -1135,14 +1264,14 @@ function scorePathAgainstCandidate(
     if (bestWindow > 0) return bestWindow;
   }
 
-  // 3. Ordered non-contiguous segment match (e.g. "api/profile" -> "/api/v1/users/profile")
+  // 3. Ordered non-contiguous segment match
   {
     let ri = 0;
     let total = 0;
     let matched = 0;
     for (let qi = 0; qi < querySegs.length; qi++) {
       while (ri < routeSegs.length) {
-        const s = scoreSegmentPair(querySegs[qi], routeSegs[ri]);
+        const s = scorePreparedSegment(querySegs[qi], queryIsParam[qi], routeSegs[ri]);
         ri++;
         if (s > 0) {
           total += s;
@@ -1166,47 +1295,67 @@ function scorePathAgainstCandidate(
   return 0;
 }
 
-function matchFullSegments(querySegs: string[], routeSegs: string[]): number {
-  const dp = new Map<string, number>();
+function matchFullSegments(
+  querySegs: string[],
+  queryIsParam: boolean[],
+  routeSegs: PreparedSegment[],
+  hasDynamicLength: boolean,
+): number {
+  const qLen = querySegs.length;
+  const rLen = routeSegs.length;
+
+  // Fast path: fixed-length route without wildcards or optional segments (zero allocations)
+  if (!hasDynamicLength) {
+    if (qLen !== rLen) return 0;
+    let total = 1;
+    for (let i = 0; i < qLen; i++) {
+      const s = scorePreparedSegment(querySegs[i], queryIsParam[i], routeSegs[i]);
+      if (s === 0) return 0;
+      total += s;
+    }
+    return total / Math.max(1, qLen);
+  }
+
+  const cols = rLen + 1;
+  const dp = new Float64Array((qLen + 1) * cols).fill(-1);
 
   const solve = (qi: number, ri: number): number => {
-    if (qi === querySegs.length && ri === routeSegs.length) return 1;
-    if (ri === routeSegs.length) return 0;
-    const key = `${qi}:${ri}`;
-    const cached = dp.get(key);
-    if (cached !== undefined) return cached;
+    if (qi === qLen && ri === rLen) return 1;
+    if (ri === rLen) return 0;
+    const idx = qi * cols + ri;
+    const cached = dp[idx];
+    if (cached >= 0) return cached;
 
     const rSeg = routeSegs[ri];
-    const kind = classifyRouteSegment(rSeg);
     let best = 0;
-    if (rSeg.endsWith("?") && classifyRouteSegment(rSeg) === "param") {
+    if (rSeg.optionalParam) {
       const omitted = solve(qi, ri + 1);
       if (omitted > 0) best = omitted + 60;
     }
 
-    if (kind === "wildcard") {
+    if (rSeg.kind === "wildcard") {
       // Wildcard matches 0 or more query segments
       const zero = solve(qi, ri + 1);
       if (zero > 0) best = Math.max(best, zero + 65);
-      if (qi < querySegs.length) {
+      if (qi < qLen) {
         const more = solve(qi + 1, ri);
         if (more > 0) best = Math.max(best, more + 70);
       }
-    } else if (qi < querySegs.length) {
-      const segScore = scoreSegmentPair(querySegs[qi], rSeg);
+    } else if (qi < qLen) {
+      const segScore = scorePreparedSegment(querySegs[qi], queryIsParam[qi], rSeg);
       if (segScore > 0) {
         const rest = solve(qi + 1, ri + 1);
         if (rest > 0) best = Math.max(best, segScore + rest);
       }
     }
 
-    dp.set(key, best);
+    dp[idx] = best;
     return best;
   };
 
   const raw = solve(0, 0);
   if (raw <= 0) return 0;
-  return raw / Math.max(1, querySegs.length);
+  return raw / Math.max(1, qLen);
 }
 
 /**
@@ -1221,6 +1370,11 @@ export function matchRoutes(
 ): RouteMatch[] {
   const parsed = parseRouteQuery(rawQuery);
   const activeMethod = methodOverride || parsed.method;
+  const normQuery = parsed.isPathLike ? parsed.query.toLowerCase().replace(/\/{2,}/g, "/") : "";
+  const cleanQueryPath = parsed.isPathLike && parsed.segments.length ? normalizeRoutePath(normQuery) : "";
+  const queryIsParam = parsed.isPathLike
+    ? parsed.segments.map((seg) => classifyRouteSegment(seg) === "param")
+    : [];
 
   const matches: RouteMatch[] = [];
 
@@ -1247,14 +1401,15 @@ export function matchRoutes(
       continue;
     }
 
+    const prep = getPreparedRoute(route);
     let bestScore = 0;
     let matchedWithContextPath = false;
 
     if (parsed.isPathLike) {
-      const baseScore = scorePathAgainstCandidate(parsed, route.path);
+      const baseScore = scorePathAgainstCandidate(parsed, normQuery, cleanQueryPath, queryIsParam, prep.path);
       bestScore = baseScore;
       if (route.contextPath && route.fullPath !== route.path) {
-        const ctxScore = scorePathAgainstCandidate(parsed, route.fullPath);
+        const ctxScore = scorePathAgainstCandidate(parsed, normQuery, cleanQueryPath, queryIsParam, prep.fullPath);
         if (ctxScore > bestScore) {
           bestScore = ctxScore;
           matchedWithContextPath = true;
@@ -1262,12 +1417,12 @@ export function matchRoutes(
       }
     } else {
       // Multi-token keyword match across path, fullPath, container, handler, file, framework
-      const pathLower = route.path.toLowerCase();
-      const fullPathLower = route.fullPath.toLowerCase();
-      const containerLower = (route.container || "").toLowerCase();
-      const handlerLower = (route.handler || "").toLowerCase();
-      const fileLower = path.basename(route.file).toLowerCase();
-      const fwLower = route.framework.toLowerCase();
+      const pathLower = prep.path.lower;
+      const fullPathLower = prep.fullPath.lower;
+      const containerLower = prep.containerLower;
+      const handlerLower = prep.handlerLower;
+      const fileLower = prep.fileBaseLower;
+      const fwLower = prep.fwLower;
 
       let total = 0;
       let allMatched = true;
@@ -1276,7 +1431,7 @@ export function matchRoutes(
         if (pathLower.includes(tok)) {
           tokScore = Math.max(tokScore, 120);
           // Bonus for matching an entire path segment
-          if (pathLower.split("/").some((seg) => seg === tok)) tokScore += 40;
+          if (prep.pathSegStrings.includes(tok)) tokScore += 40;
         } else if (fullPathLower.includes(tok)) {
           tokScore = Math.max(tokScore, 115);
           matchedWithContextPath = true;
@@ -1320,8 +1475,8 @@ export function matchRoutes(
     (a, b) =>
       b.score - a.score ||
       a.route.fullPath.length - b.route.fullPath.length ||
-      a.route.fullPath.localeCompare(b.route.fullPath) ||
-      a.route.method.localeCompare(b.route.method),
+      compareAscii(a.route.fullPath, b.route.fullPath) ||
+      compareAscii(a.route.method, b.route.method),
   );
 
   return matches;

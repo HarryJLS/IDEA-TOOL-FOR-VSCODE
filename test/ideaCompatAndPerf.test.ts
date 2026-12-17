@@ -185,3 +185,34 @@ test("expandIdeaMacros normalizes Windows file:/// URIs and isPathWithin checks 
   assert.equal(isPathWithin("/work/app/src", "/work/app"), true);
   assert.equal(isPathWithin("/work/app-other/src", "/work/app"), false);
 });
+
+test("large workspace.xml slices RunManager without altering unrelated components", () => {
+  const padding = `<!-- ${"x".repeat(70_000)} -->`;
+  const workspaceXml = [
+    `<?xml version="1.0" encoding="UTF-8"?>`,
+    `<project version="4">`,
+    `  <component name="PropertiesComponent"><![CDATA[{"key":"value"}]]></component>`,
+    `  ${padding}`,
+    `  <component name="RunManager" selected="Application.Main">`,
+    `    <configuration name="Main" type="Application" factoryName="Application">`,
+    `      <option name="MAIN_CLASS_NAME" value="com.example.Main" />`,
+    `    </configuration>`,
+    `  </component>`,
+    `</project>`,
+  ].join("\n");
+
+  const parsed = readIdeaFile(workspaceXml, "/work", "/work/.idea/workspace.xml");
+  assert.equal(parsed.selectedName, "Main");
+  assert.equal(parsed.configs.length, 1);
+  assert.equal(parsed.configs[0].mainClass, "com.example.Main");
+
+  const updated = writeIdea({ ...parsed.configs[0], args: "--port=8080" }, workspaceXml, "Main");
+  assert.ok(updated.includes(padding), "unrelated XML sections must remain byte-for-byte untouched");
+  assert.ok(updated.includes(`<![CDATA[{"key":"value"}]]>`));
+  const reparsed = readIdeaFile(updated, "/work", "/work/.idea/workspace.xml");
+  assert.equal(reparsed.configs[0].args, "--port=8080");
+
+  const removed = removeIdeaConfig(updated, "Main");
+  assert.equal(removed.remaining, 0);
+  assert.ok(removed.xml.includes(padding));
+});

@@ -140,6 +140,9 @@ window.addEventListener('message', (ev: MessageEvent) => {
       if (selectedFilePath && !changesByPath.has(selectedFilePath)) {
         selectedFilePath = '';
       }
+      if (collapsedDirs.size > 0 && changes.length === 0) {
+        collapsedDirs.clear();
+      }
 
       applyPersistedToControls();
       renderHeader();
@@ -568,8 +571,8 @@ function updateActionState(): void {
   btnCommit.disabled = commitDisabled;
   btnCommitPush.disabled = commitDisabled;
 
-  const targetPaths = actionTargetPaths();
-  btnRollback.disabled = busy || !repo || targetPaths.length === 0;
+  const hasTargets = hasSelection || Boolean(selectedFilePath);
+  btnRollback.disabled = busy || !repo || !hasTargets;
   btnStash.disabled = busy || !repo || changes.length === 0;
   btnDiff.disabled = !repo || (!selectedFilePath && checked.length === 0 && changes.length === 0);
 }
@@ -694,7 +697,7 @@ function bindToolbarEvents(): void {
       if (!item) return;
       setChecked(item, fileChk.checked);
       hideBanner();
-      scheduleSyncState(true);
+      scheduleSyncState(false);
       applyTriStateCheckboxes();
       updateActionState();
       return;
@@ -1152,13 +1155,25 @@ function setupHorizontalSplitter(): void {
     const startY = ev.clientY;
     const startH = commitPaneEl.getBoundingClientRect().height;
 
-    const onMove = (e: MouseEvent): void => {
-      const delta = startY - e.clientY;
+    let rafId = 0;
+    let latestClientY = startY;
+    const applyHeight = (): void => {
+      rafId = 0;
+      const delta = startY - latestClientY;
       const nextH = clamp(startH + delta, 145, Math.max(220, window.innerHeight - 100));
       commitPaneEl.style.flexBasis = `${nextH}px`;
     };
 
+    const onMove = (e: MouseEvent): void => {
+      latestClientY = e.clientY;
+      if (!rafId) rafId = requestAnimationFrame(applyHeight);
+    };
+
     const onUp = (): void => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        applyHeight();
+      }
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
       document.body.classList.remove('resizing-h');

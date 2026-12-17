@@ -1,11 +1,29 @@
 import * as vscode from "vscode";
-import { createHash } from "node:crypto";
 import path from "node:path";
-import { combineRouteExcludes, RouteIndex, RouteIndexResult, ROUTE_EXCLUDE_GLOBS, ROUTE_EXCLUDED_DIRECTORIES, ROUTE_FILE_GLOB, RouteScanCancelled } from "./routeIndex";
+import { combineRouteExcludes, RouteFile, RouteIndex, RouteIndexResult, ROUTE_EXCLUDE_GLOBS, ROUTE_EXCLUDED_DIRECTORIES, ROUTE_FILE_GLOB, RouteScanCancelled } from "./routeIndex";
 import { matchRoutes, RouteEntry } from "./routeSearch";
 
 interface RouteItem extends vscode.QuickPickItem {
   route?: RouteEntry;
+}
+
+const documentIds = new WeakMap<vscode.TextDocument, number>();
+let nextDocumentId = 1;
+function getDocumentId(document: vscode.TextDocument): number {
+  let id = documentIds.get(document);
+  if (id === undefined) {
+    id = nextDocumentId++;
+    documentIds.set(document, id);
+  }
+  return id;
+}
+
+function buildOpenDocsMap(): Map<string, vscode.TextDocument> {
+  const map = new Map<string, vscode.TextDocument>();
+  for (const doc of vscode.workspace.textDocuments) {
+    if (!doc.isClosed) map.set(doc.uri.fsPath, doc);
+  }
+  return map;
 }
 
 export function registerRouteSearch(context: vscode.ExtensionContext): void {
@@ -39,14 +57,45 @@ export function registerRouteSearch(context: vscode.ExtensionContext): void {
     picker.value = typeof query === "string" ? query : editor && !editor.selection.isEmpty
       ? editor.document.getText(editor.selection).slice(0, 1000).trim() : "";
     let result: RouteIndexResult | undefined;
+    let relativePathCache = new Map<string, string>();
+    let cachedMaxResults = Math.max(1, vscode.workspace.getConfiguration("starttool.routeSearch").get<number>("maxResults", 200));
     let scanToken: vscode.CancellationTokenSource | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let dirtyFiles = new Map<string, RouteFile>();
+    let needsFullScan = false;
     let closed = false;
     const subscriptions: vscode.Disposable[] = [];
 
+    const readFileWithOpenDocs = (openDocs: Map<string, vscode.TextDocument>) =>
+      async (file: string, cachedVersion?: string): Promise<{ version: string; text?: string }> => {
+        const document = openDocs.get(file);
+        if (document && !document.isClosed) {
+          const version = `doc:${getDocumentId(document)}:${document.version}`;
+          if (version === cachedVersion) return { version };
+          const text = document.getText();
+          if (Buffer.byteLength(text, "utf8") > 1024 * 1024) throw new Error("File too large");
+          return { version, text };
+        }
+        const uri = vscode.Uri.file(file);
+        const stat = await vscode.workspace.fs.stat(uri);
+        if (stat.size > 1024 * 1024) throw new Error("File too large");
+        const version = `disk:${stat.mtime}:${stat.size}`;
+        if (version === cachedVersion) return { version };
+        return { version, text: Buffer.from(await vscode.workspace.fs.readFile(uri)).toString("utf8") };
+      };
+
+    const getRelativePath = (file: string): string => {
+      let rel = relativePathCache.get(file);
+      if (rel === undefined) {
+        rel = vscode.workspace.asRelativePath(vscode.Uri.file(file), true);
+        relativePathCache.set(file, rel);
+      }
+      return rel;
+    };
+
     const render = () => {
       if (closed || !result) return;
-      const maxResults = Math.max(1, vscode.workspace.getConfiguration("starttool.routeSearch").get<number>("maxResults", 200));
+      const maxResults = cachedMaxResults;
       const matches = matchRoutes(result.routes, picker.value);
       const notes = [
         result.limited ? "达到文件上限，可调整 maxFiles" : "",
@@ -56,7 +105,7 @@ export function registerRouteSearch(context: vscode.ExtensionContext): void {
       picker.items = matches.length ? matches.slice(0, maxResults).map(({ route }) => ({
         label: `${route.method} ${route.fullPath}`,
         description: [route.container, route.handler].filter(Boolean).join("#") || route.framework,
-        detail: `${vscode.workspace.asRelativePath(vscode.Uri.file(route.file), true)}:${route.line + 1} · ${route.framework}`,
+        detail: `${getRelativePath(route.file)}:${route.line + 1} · ${route.framework}`,
         // Native text filtering cannot match a concrete URL against a parameterized route.
         alwaysShow: true,
         buttons: [copyButton],
@@ -74,44 +123,42 @@ export function registerRouteSearch(context: vscode.ExtensionContext): void {
       scanToken?.dispose();
       const current = new vscode.CancellationTokenSource();
       scanToken = current;
-      if (force) index.clear();
+      const pendingChanges = [...dirtyFiles.values()];
+      const incremental = !force && !needsFullScan && !!result && pendingChanges.length > 0;
+      dirtyFiles.clear();
+      needsFullScan = false;
+      if (force) {
+        index.clear();
+        relativePathCache = new Map();
+      }
       picker.busy = true;
       try {
         const config = vscode.workspace.getConfiguration("starttool.routeSearch");
-        const next = await index.scan({
-          listFiles: async (limit) => {
-            const files = [];
-            for (const folder of vscode.workspace.workspaceFolders ?? []) {
-              const excludes = [...ROUTE_EXCLUDE_GLOBS];
-              for (const section of ["files", "search"]) {
-                const settings = vscode.workspace.getConfiguration(section, folder.uri).get<Record<string, unknown>>("exclude", {});
-                excludes.push(...Object.keys(settings).filter((key) => settings[key] === true));
+        cachedMaxResults = Math.max(1, config.get<number>("maxResults", 200));
+        const openDocs = buildOpenDocsMap();
+        const readFile = readFileWithOpenDocs(openDocs);
+        const next = incremental
+          ? await index.refreshFiles(pendingChanges, readFile, current.token)
+          : await index.scan({
+            listFiles: async (limit) => {
+              const files = [];
+              for (const folder of vscode.workspace.workspaceFolders ?? []) {
+                const excludes = [...ROUTE_EXCLUDE_GLOBS];
+                for (const section of ["files", "search"]) {
+                  const settings = vscode.workspace.getConfiguration(section, folder.uri).get<Record<string, unknown>>("exclude", {});
+                  excludes.push(...Object.keys(settings).filter((key) => settings[key] === true));
+                }
+                const uris = await vscode.workspace.findFiles(
+                  new vscode.RelativePattern(folder, ROUTE_FILE_GLOB),
+                  combineRouteExcludes(excludes), limit - files.length, current.token,
+                );
+                files.push(...uris.map((uri) => ({ file: uri.fsPath, root: folder.uri.toString() })));
+                if (files.length >= limit || current.token.isCancellationRequested) break;
               }
-              const uris = await vscode.workspace.findFiles(
-                new vscode.RelativePattern(folder, ROUTE_FILE_GLOB),
-                combineRouteExcludes(excludes), limit - files.length, current.token,
-              );
-              files.push(...uris.map((uri) => ({ file: uri.fsPath, root: folder.uri.toString() })));
-              if (files.length >= limit || current.token.isCancellationRequested) break;
-            }
-            return files;
-          },
-          readFile: async (file, cachedVersion) => {
-            const uri = vscode.Uri.file(file);
-            const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri.toString());
-            if (document && !document.isClosed) {
-              const text = document.getText();
-              if (Buffer.byteLength(text, "utf8") > 1024 * 1024) throw new Error("File too large");
-              const version = `document:${createHash("sha1").update(text).digest("hex")}`;
-              return version === cachedVersion ? { version } : { version, text };
-            }
-            const stat = await vscode.workspace.fs.stat(uri);
-            if (stat.size > 1024 * 1024) throw new Error("File too large");
-            const version = `disk:${stat.mtime}:${stat.size}`;
-            if (version === cachedVersion) return { version };
-            return { version, text: Buffer.from(await vscode.workspace.fs.readFile(uri)).toString("utf8") };
-          },
-        }, current.token, Math.max(1, config.get<number>("maxFiles", 20000)));
+              return files;
+            },
+            readFile,
+          }, current.token, Math.max(1, config.get<number>("maxFiles", 20000)));
         if (closed || current.token.isCancellationRequested) return;
         result = next;
         render();
@@ -121,24 +168,31 @@ export function registerRouteSearch(context: vscode.ExtensionContext): void {
         result = undefined;
         picker.items = [{ label: "路由索引失败", detail: message, alwaysShow: true }];
       } finally {
-        if (!closed && scanToken === current) picker.busy = false;
+        if (!closed && scanToken === current && !timer) picker.busy = false;
       }
     };
-    const scheduleScan = () => {
+    const scheduleScan = (full = false) => {
       if (closed) return;
+      if (full) needsFullScan = true;
       // Cancel immediately so stale results cannot overwrite a newer edit.
       scanToken?.cancel();
       picker.busy = true;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => { timer = undefined; void scan(); }, 250);
     };
-    const sourceChanged = (uri: vscode.Uri) => {
+    const sourceChanged = (uri: vscode.Uri, structural = false) => {
       const folder = vscode.workspace.getWorkspaceFolder(uri);
       if (!folder) return;
       const relative = path.relative(folder.uri.fsPath, uri.fsPath);
       if (relative.split(path.sep).some((segment) => ROUTE_EXCLUDED_DIRECTORIES.has(segment))) return;
+      const known = index.hasFile(uri.fsPath);
       index.invalidate(uri.fsPath);
-      scheduleScan();
+      if (structural || !known) {
+        scheduleScan(true);
+      } else {
+        dirtyFiles.set(uri.fsPath, { file: uri.fsPath, root: folder.uri.toString() });
+        scheduleScan(false);
+      }
     };
     subscriptions.push(
       picker.onDidChangeValue(render),
@@ -177,13 +231,18 @@ export function registerRouteSearch(context: vscode.ExtensionContext): void {
       vscode.workspace.onDidChangeTextDocument((event) => {
         if (event.contentChanges.length && /\.(?:java|kt|go|rs|py|[cm]?[jt]sx?|ya?ml|properties)$/i.test(event.document.fileName)) sourceChanged(event.document.uri);
       }),
-      vscode.workspace.onDidChangeWorkspaceFolders(scheduleScan),
+      vscode.workspace.onDidChangeWorkspaceFolders(() => scheduleScan(true)),
       vscode.workspace.onDidChangeConfiguration((event) => {
-        if (["starttool.routeSearch", "search.exclude", "files.exclude"].some((key) => event.affectsConfiguration(key))) scheduleScan();
+        if (["starttool.routeSearch", "search.exclude", "files.exclude"].some((key) => event.affectsConfiguration(key))) scheduleScan(true);
       }),
     );
     const watcher = vscode.workspace.createFileSystemWatcher(ROUTE_FILE_GLOB);
-    subscriptions.push(watcher, watcher.onDidCreate(sourceChanged), watcher.onDidChange(sourceChanged), watcher.onDidDelete(sourceChanged));
+    subscriptions.push(
+      watcher,
+      watcher.onDidCreate((uri) => sourceChanged(uri, true)),
+      watcher.onDidChange((uri) => sourceChanged(uri, false)),
+      watcher.onDidDelete((uri) => sourceChanged(uri, true)),
+    );
     picker.show();
     return scan();
   }), { dispose: () => { activePicker?.hide(); index.clear(); } });

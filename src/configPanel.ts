@@ -24,6 +24,7 @@ export class ConfigPanel implements vscode.Disposable {
   private panelDisposables: vscode.Disposable[] = [];
   private pendingUpdate = false;
   private pendingForce = false;
+  private suppressUpdate = false;
   private scanGeneration = 0;
   private toolchainSaveQueue: Promise<void> = Promise.resolve();
 
@@ -51,7 +52,7 @@ export class ConfigPanel implements vscode.Disposable {
       vscode.ViewColumn.Active,
       {
         enableScripts: true,
-        retainContextWhenHidden: true,
+        retainContextWhenHidden: false,
         localResourceRoots: [
           vscode.Uri.joinPath(this.context.extensionUri, "media"),
         ],
@@ -898,27 +899,25 @@ textarea {
             case "select":
               if (message.config) await this.store.save(this.safeConfig(message.config), message.originalId);
               await this.store.select(String(message.id));
-              this.changed();
-              this.update(true);
+              this.notifyChangedAndForceUpdate();
               break;
             case "save": {
               const c = this.safeConfig(message.config);
               await this.store.save(c, message.originalId);
-              this.changed();
-              this.update(true);
+              this.notifyChangedAndForceUpdate();
               break;
             }
             case "delete": {
               await this.store.remove(String(message.id));
-              this.changed();
-              this.update(true);
+              this.notifyChangedAndForceUpdate();
               break;
             }
             case "run":
             case "debug": {
               const c = this.safeConfig(message.config);
               const saved = await this.store.save(c, message.originalId);
-              this.changed();
+              this.suppressUpdate = true;
+              try { this.changed(); } finally { this.suppressUpdate = false; }
               await this.run(saved, message.type === "debug");
               this.update(true);
               break;
@@ -926,7 +925,8 @@ textarea {
             case "rerun": {
               const c = this.safeConfig(message.config);
               const saved = await this.store.save(c, message.originalId);
-              this.changed();
+              this.suppressUpdate = true;
+              try { this.changed(); } finally { this.suppressUpdate = false; }
               await this.rerun(saved);
               this.update(true);
               break;
@@ -1010,8 +1010,18 @@ textarea {
     return { ...value, configKey: value.id ? value.configKey : randomUUID() } as RunConfig;
   }
 
+  private notifyChangedAndForceUpdate(): void {
+    this.suppressUpdate = true;
+    try {
+      this.changed();
+    } finally {
+      this.suppressUpdate = false;
+    }
+    this.update(true);
+  }
+
   update(force = false): void {
-    if (!this.panel) return;
+    if (!this.panel || this.suppressUpdate) return;
     if (this.panel.visible === false) {
       this.pendingUpdate = true;
       if (force) this.pendingForce = true;

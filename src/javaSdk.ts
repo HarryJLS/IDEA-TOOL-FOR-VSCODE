@@ -7,6 +7,8 @@ import { probeToolchain, resolveToolchain, Toolchain } from "./toolchains";
 
 const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@_", parseAttributeValue: false, parseTagValue: false });
 const list = (value: any): any[] => value == null ? [] : Array.isArray(value) ? value : [value];
+let ideaJavaSdkCache: { ts: number; data: IdeaJavaSdk[] } | undefined;
+const JAVA_SDK_CACHE_TTL_MS = 15_000;
 
 export interface IdeaJavaSdk {
   name: string;
@@ -33,6 +35,10 @@ export function readJavaSdkTable(xml: string, home = os.homedir(), source = "IDE
 }
 
 export async function readIdeaJavaSdks(options: { home?: string; configRoots?: string[] } = {}): Promise<IdeaJavaSdk[]> {
+  const useCache = !options.home && !options.configRoots;
+  if (useCache && ideaJavaSdkCache && Date.now() - ideaJavaSdkCache.ts < JAVA_SDK_CACHE_TTL_MS) {
+    return ideaJavaSdkCache.data;
+  }
   const home = options.home ?? os.homedir();
   const roots = options.configRoots ?? [
     path.join(home, "Library", "Application Support", "JetBrains"),
@@ -47,13 +53,22 @@ export async function readIdeaJavaSdks(options: { home?: string; configRoots?: s
       .sort((a, b) => b.localeCompare(a, undefined, { numeric: true })))
       files.push(path.join(root, entry, "options", "jdk.table.xml"));
   }
+  const xmls = await Promise.all(files.map(file => fs.readFile(file, "utf8").catch(() => undefined)));
   const result: IdeaJavaSdk[] = [];
-  for (const file of files) {
+  const seenNames = new Set<string>();
+  for (let i = 0; i < files.length; i++) {
+    const xml = xmls[i];
+    if (!xml) continue;
     try {
-      for (const sdk of readJavaSdkTable(await fs.readFile(file, "utf8"), home, file))
-        if (!result.some(existing => existing.name === sdk.name)) result.push(sdk);
+      for (const sdk of readJavaSdkTable(xml, home, files[i])) {
+        if (!seenNames.has(sdk.name)) {
+          seenNames.add(sdk.name);
+          result.push(sdk);
+        }
+      }
     } catch { /* An unavailable IDE registry does not prevent system discovery. */ }
   }
+  if (useCache) ideaJavaSdkCache = { ts: Date.now(), data: result };
   return result;
 }
 

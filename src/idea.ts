@@ -347,10 +347,49 @@ function mergeOwnFieldsFromNode(node: any, c: RunConfig): RunConfig {
   }
 }
 
+const LARGE_WORKSPACE_XML_BYTES = 64 * 1024;
+
+/**
+ * Extract the `<component name="RunManager">...</component>` slice from large
+ * `.idea/workspace.xml` files (often 1–10 MB) so reads/writes skip parsing and
+ * re-serializing unrelated JetBrains components.
+ */
+function findRunManagerComponentSpan(xml: string): { start: number; end: number; slice: string } | undefined {
+  if (xml.length < LARGE_WORKSPACE_XML_BYTES) return undefined;
+  const openRe = /<component\b[^>]*\bname=(["'])RunManager\1[^>]*>/g;
+  const match = openRe.exec(xml);
+  if (!match) return undefined;
+  const start = match.index;
+  const openTag = match[0];
+  if (openTag.endsWith("/>")) {
+    return { start, end: start + openTag.length, slice: openTag };
+  }
+  // Track nested <component> tags (rare, but safe) to locate the matching </component>.
+  const tagRe = /<\/?component\b[^>]*>/g;
+  tagRe.lastIndex = start + openTag.length;
+  let depth = 1;
+  let next: RegExpExecArray | null;
+  while ((next = tagRe.exec(xml)) !== null) {
+    const tag = next[0];
+    if (tag.startsWith("</")) {
+      depth--;
+      if (depth === 0) {
+        const end = next.index + tag.length;
+        return { start, end, slice: xml.slice(start, end) };
+      }
+    } else if (!tag.endsWith("/>")) {
+      depth++;
+    }
+  }
+  return undefined;
+}
+
 export function readIdeaSelectedName(xml: string): string | undefined {
   try {
-    if (XMLValidator.validate(xml) !== true) return undefined;
-    const doc = parser.parse(xml);
+    const span = findRunManagerComponentSpan(xml);
+    const target = span ? span.slice : xml;
+    if (XMLValidator.validate(target) !== true) return undefined;
+    const doc = parser.parse(target);
     return extractSelectedNameFromDoc(doc);
   } catch {
     return undefined;
@@ -373,9 +412,11 @@ export function readIdeaFile(
   root: string,
   source: string,
 ): { configs: RunConfig[]; selectedName?: string } {
-  const valid = XMLValidator.validate(xml);
+  const span = findRunManagerComponentSpan(xml);
+  const target = span ? span.slice : xml;
+  const valid = XMLValidator.validate(target);
   if (valid !== true) throw new Error(valid.err.msg);
-  const doc = parser.parse(xml);
+  const doc = parser.parse(target);
   const nodes = getRunConfigNodes(doc);
   const configs = nodes.map((node) =>
     mergeOwnFieldsFromNode(node, parseConfigNode(node, root, source)),
@@ -388,9 +429,11 @@ export function readIdea(
   root: string,
   source: string,
 ): RunConfig[] {
-  const valid = XMLValidator.validate(xml);
+  const span = findRunManagerComponentSpan(xml);
+  const target = span ? span.slice : xml;
+  const valid = XMLValidator.validate(target);
   if (valid !== true) throw new Error(valid.err.msg);
-  const doc = parser.parse(xml);
+  const doc = parser.parse(target);
   return getRunConfigNodes(doc).map((node) =>
     parseConfigNode(node, root, source),
   );
@@ -429,8 +472,9 @@ export function writeIdea(
   previous?: string,
   originalName?: string,
 ): string {
+  const span = previous ? findRunManagerComponentSpan(previous) : undefined;
   let doc: any = previous
-    ? parser.parse(previous)
+    ? parser.parse(span ? span.slice : previous)
     : { component: { "@_name": "ProjectRunConfigurationManager" } };
   const components = list(doc.project?.component ?? doc.component);
   let component =
@@ -708,6 +752,10 @@ export function writeIdea(
   }
 
   component.configuration = nodes;
+  if (span && previous) {
+    const built = builder.build(doc).trim();
+    return previous.slice(0, span.start) + built + previous.slice(span.end);
+  }
   return builder.build(doc);
 }
 
@@ -715,7 +763,8 @@ export function removeIdeaConfig(
   xml: string,
   configName: string,
 ): { xml: string; remaining: number } {
-  const doc = parser.parse(xml);
+  const span = findRunManagerComponentSpan(xml);
+  const doc = parser.parse(span ? span.slice : xml);
   const components = list(doc.project?.component ?? doc.component);
   let remaining = 0;
   for (const comp of components) {
@@ -753,11 +802,16 @@ export function removeIdeaConfig(
     }
     remaining += nodes.filter((n) => n["@_default"] !== "true").length;
   }
+  if (span) {
+    const built = builder.build(doc).trim();
+    return { xml: xml.slice(0, span.start) + built + xml.slice(span.end), remaining };
+  }
   return { xml: builder.build(doc), remaining };
 }
 
 export function readOwnFields(xml: string, configs: RunConfig[]): RunConfig[] {
-  const doc = parser.parse(xml);
+  const span = findRunManagerComponentSpan(xml);
+  const doc = parser.parse(span ? span.slice : xml);
   const nodes = getRunConfigNodes(doc);
   return configs.map((c, index) => {
     const node =

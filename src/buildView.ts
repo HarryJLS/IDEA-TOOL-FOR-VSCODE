@@ -94,6 +94,16 @@ export class BuildView implements vscode.WebviewViewProvider, vscode.Disposable 
     });
   }
 
+  /** Lightweight status push when only runningCount or skipTests changes (avoids re-serializing the full project tree). */
+  updateStatus(): void {
+    if (!this.view?.visible) return;
+    void this.view.webview.postMessage({
+      type: "status",
+      skipTests: this.getSkipTests(),
+      runningCount: this.getRunningCount(),
+    });
+  }
+
   resolveWebviewView(view: vscode.WebviewView): void {
     this.clearViewDisposables();
     this.view = view;
@@ -612,6 +622,8 @@ body {
 
   dispose(): void {
     this.clearViewDisposables();
+    this.projects = [];
+    this.loaded = false;
     this.view = undefined;
   }
 }

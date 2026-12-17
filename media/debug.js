@@ -4,8 +4,10 @@ const $ = (id) => document.getElementById(id);
 let generation = 0;
 let activeTab = "variables";
 let consoleEntries = [];
+let consoleDirty = false;
 const pending = new Map();
 const history = [];
+const MAX_HISTORY = 100;
 let historyIdx = -1;
 
 function setTab(tab) {
@@ -15,6 +17,7 @@ function setTab(tab) {
   $("viewVariables").classList.toggle("hidden", tab !== "variables");
   $("viewConsole").classList.toggle("hidden", tab !== "console");
   if (tab === "console") {
+    if (consoleDirty) renderConsole();
     const out = $("consoleOutput");
     out.scrollTop = out.scrollHeight;
   }
@@ -173,6 +176,11 @@ function trimConsoleDom(out) {
 }
 
 function renderConsole() {
+  if (activeTab !== "console") {
+    consoleDirty = true;
+    return;
+  }
+  consoleDirty = false;
   const out = $("consoleOutput");
   const q = $("consoleFilter").value.trim().toLowerCase();
   const atBottom = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
@@ -195,6 +203,10 @@ function appendConsoleEntries(entries) {
   }
   if (consoleEntries.length > MAX_CONSOLE_DOM_LINES) {
     consoleEntries.splice(0, consoleEntries.length - MAX_CONSOLE_DOM_LINES);
+  }
+  if (activeTab !== "console") {
+    consoleDirty = true;
+    return;
   }
   const q = $("consoleFilter").value.trim().toLowerCase();
   const out = $("consoleOutput");
@@ -282,9 +294,11 @@ window.addEventListener("message", ({ data: d }) => {
     ? d.name + (d.paused ? " · 已暂停" : " · 运行中")
     : "未调试";
 
-  // Console logs sync
-  consoleEntries = d.logs || [];
-  renderConsole();
+  // Console logs sync (only when host explicitly sends a full snapshot)
+  if (Array.isArray(d.logs)) {
+    consoleEntries = d.logs;
+    renderConsole();
+  }
 
   // Threads
   $("threads").replaceChildren(
@@ -368,22 +382,38 @@ document.querySelectorAll("[data-tab]").forEach((btn) =>
 (() => {
   const handle = $("splitHandle");
   const left = $("paneLeft");
-  let dragging = false;
+  let rafId = 0;
+  let latestX = 0;
+  const apply = () => {
+    rafId = 0;
+    const pct = Math.min(65, Math.max(18, (latestX / window.innerWidth) * 100));
+    left.style.width = `${pct}%`;
+  };
+  const onMove = (e) => {
+    latestX = e.clientX;
+    if (!rafId) rafId = requestAnimationFrame(apply);
+  };
+  const onUp = () => {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      apply();
+    }
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup", onUp);
+  };
   handle.addEventListener("mousedown", (e) => {
     e.preventDefault();
-    dragging = true;
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
   });
-  window.addEventListener("mousemove", (e) => {
-    if (!dragging) return;
-    const pct = Math.min(65, Math.max(18, (e.clientX / window.innerWidth) * 100));
-    left.style.width = `${pct}%`;
-  });
-  window.addEventListener("mouseup", () => (dragging = false));
 })();
 
 function pushHistory(expr) {
   if (!expr) return;
-  if (history[history.length - 1] !== expr) history.push(expr);
+  if (history[history.length - 1] !== expr) {
+    history.push(expr);
+    if (history.length > MAX_HISTORY) history.shift();
+  }
   historyIdx = history.length;
 }
 
@@ -429,7 +459,14 @@ $("replForm").addEventListener("submit", (e) => {
   $("replInput").value = "";
 });
 
-$("consoleFilter").addEventListener("input", renderConsole);
+let filterTimer = 0;
+$("consoleFilter").addEventListener("input", () => {
+  if (filterTimer) clearTimeout(filterTimer);
+  filterTimer = setTimeout(() => {
+    filterTimer = 0;
+    renderConsole();
+  }, 120);
+});
 $("wrapBtn").addEventListener("click", () => {
   $("consoleOutput").classList.toggle("wrap");
 });

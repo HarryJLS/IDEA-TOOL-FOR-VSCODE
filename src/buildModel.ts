@@ -171,28 +171,29 @@ function mavenPluginPrefix(artifactId: string): string {
   return artifactId;
 }
 
+const MAVEN_KNOWN_GOALS: Record<string, Array<{ goal: string; desc?: string }>> = {
+  "spring-boot": [
+    { goal: "spring-boot:run", desc: "启动 Spring Boot" },
+    { goal: "spring-boot:repackage", desc: "打包可执行 JAR" },
+    { goal: "spring-boot:build-info", desc: "生成构建信息" },
+  ],
+  compiler: [
+    { goal: "compiler:compile", desc: "编译主源码" },
+    { goal: "compiler:testCompile", desc: "编译测试源码" },
+  ],
+  surefire: [{ goal: "surefire:test", desc: "运行单元测试" }],
+  dependency: [
+    { goal: "dependency:resolve", desc: "解析并下载依赖" },
+    { goal: "dependency:tree", desc: "打印依赖树" },
+  ],
+  resources: [{ goal: "resources:resources", desc: "复制资源文件" }],
+  jar: [{ goal: "jar:jar", desc: "构建 JAR 包" }],
+  clean: [{ goal: "clean:clean", desc: "清理输出目录" }],
+};
+
 function mavenPluginGoals(artifactId: string): Array<{ goal: string; desc?: string }> {
   const prefix = mavenPluginPrefix(artifactId);
-  const known: Record<string, Array<{ goal: string; desc?: string }>> = {
-    "spring-boot": [
-      { goal: "spring-boot:run", desc: "启动 Spring Boot" },
-      { goal: "spring-boot:repackage", desc: "打包可执行 JAR" },
-      { goal: "spring-boot:build-info", desc: "生成构建信息" },
-    ],
-    compiler: [
-      { goal: "compiler:compile", desc: "编译主源码" },
-      { goal: "compiler:testCompile", desc: "编译测试源码" },
-    ],
-    surefire: [{ goal: "surefire:test", desc: "运行单元测试" }],
-    dependency: [
-      { goal: "dependency:resolve", desc: "解析并下载依赖" },
-      { goal: "dependency:tree", desc: "打印依赖树" },
-    ],
-    resources: [{ goal: "resources:resources", desc: "复制资源文件" }],
-    jar: [{ goal: "jar:jar", desc: "构建 JAR 包" }],
-    clean: [{ goal: "clean:clean", desc: "清理输出目录" }],
-  };
-  return known[prefix] || [{ goal: `${prefix}:help`, desc: "查看插件目标" }];
+  return MAVEN_KNOWN_GOALS[prefix] || [{ goal: `${prefix}:help`, desc: "查看插件目标" }];
 }
 
 export function parseMavenPom(
@@ -817,12 +818,22 @@ export async function discoverBuildProjects(roots: string[], maxDepth = 4): Prom
       );
     }
 
+    const hadManifest =
+      fileNames.has("pom.xml") ||
+      Boolean(gradleName) ||
+      fileNames.has("go.mod") ||
+      fileNames.has("Cargo.toml") ||
+      fileNames.has("package.json") ||
+      fileNames.has("pyproject.toml") ||
+      fileNames.has("requirements.txt");
+
     if (depth === maxDepth || out.length >= MAX_BUILD_PROJECTS) return;
     const nextInherited: InheritedBuildHints = { mvnWrapper, gradleWrapper, packageManager };
     const dirBase = path.basename(dir);
     for (const e of entries) {
       if (!e.isDirectory() || SKIP_DIRS.has(e.name) || e.name.startsWith(".")) continue;
       if (e.name === "mod" && dirBase === "pkg") continue;
+      if (hadManifest && NON_MANIFEST_SUBDIRS.has(e.name)) continue;
       queue.push({ root, dir: path.join(dir, e.name), depth: depth + 1, inherited: nextInherited });
     }
   };
@@ -845,12 +856,34 @@ export async function discoverBuildProjects(roots: string[], maxDepth = 4): Prom
     pump();
   });
 
+  const collator = new Intl.Collator();
   return out.sort((a, b) => {
     const aRoot = a.relativeDir === "." ? 0 : 1;
     const bRoot = b.relativeDir === "." ? 0 : 1;
-    return aRoot - bRoot || a.relativeDir.localeCompare(b.relativeDir) || a.name.localeCompare(b.name);
+    return aRoot - bRoot || collator.compare(a.relativeDir, b.relativeDir) || collator.compare(a.name, b.name);
   });
 }
+
+const NON_MANIFEST_SUBDIRS = new Set([
+  "src",
+  "test",
+  "tests",
+  "__tests__",
+  "resources",
+  "assets",
+  "public",
+  "static",
+  "docs",
+]);
+
+const CUSTOM_COMMAND_PREFIXES = new Set([
+  "mvn", "mvn.cmd", "mvnw", "mvnw.cmd",
+  "gradle", "gradle.bat", "gradlew", "gradlew.bat",
+  "go", "go.exe", "cargo", "cargo.exe",
+  "npm", "npm.cmd", "pnpm", "pnpm.cmd", "yarn", "yarn.cmd", "bun", "bun.exe",
+  "python", "python.exe", "python3", "python3.exe",
+  "pip", "pip.exe", "pip3", "pip3.exe", "uv", "uv.exe", "poetry", "poetry.exe",
+]);
 
 export function buildKindToRunKind(kind: BuildKind): Kind {
   if (kind === "maven" || kind === "gradle") return "java";
@@ -929,15 +962,7 @@ export function buildCustomCommandPlan(
 
   const firstToken = tokens[0];
   const firstLower = path.basename(firstToken).toLowerCase();
-  const knownPrefixes = new Set([
-    "mvn", "mvn.cmd", "mvnw", "mvnw.cmd",
-    "gradle", "gradle.bat", "gradlew", "gradlew.bat",
-    "go", "go.exe", "cargo", "cargo.exe",
-    "npm", "npm.cmd", "pnpm", "pnpm.cmd", "yarn", "yarn.cmd", "bun", "bun.exe",
-    "python", "python.exe", "python3", "python3.exe",
-    "pip", "pip.exe", "pip3", "pip3.exe", "uv", "uv.exe", "poetry", "poetry.exe",
-  ]);
-  const usesOwnCommand = knownPrefixes.has(firstLower);
+  const usesOwnCommand = CUSTOM_COMMAND_PREFIXES.has(firstLower);
   let command = usesOwnCommand ? firstToken : defaultBin;
   const args = usesOwnCommand ? tokens.slice(1) : tokens;
   if (usesOwnCommand && !/[\\/]/.test(firstToken)) {

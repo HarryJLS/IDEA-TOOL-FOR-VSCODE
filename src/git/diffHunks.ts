@@ -173,10 +173,32 @@ export function findTargetHunkIndex(
   return -1;
 }
 
+/** 将字符串行驻留为整型 ID，让 Myers 内层比较从字符串比较降为寄存器整数比较 */
+function internLines(a: string[], b: string[]): { aIds: Int32Array; bIds: Int32Array } {
+  const dict = new Map<string, number>();
+  let nextId = 1;
+  const aIds = new Int32Array(a.length);
+  for (let i = 0; i < a.length; i++) {
+    const line = a[i];
+    let id = dict.get(line);
+    if (id === undefined) { id = nextId++; dict.set(line, id); }
+    aIds[i] = id;
+  }
+  const bIds = new Int32Array(b.length);
+  for (let i = 0; i < b.length; i++) {
+    const line = b[i];
+    let id = dict.get(line);
+    if (id === undefined) { id = nextId++; dict.set(line, id); }
+    bIds[i] = id;
+  }
+  return { aIds, bIds };
+}
+
 /** Myers O(ND) 最短编辑脚本算法；超出上限返回 null 供上层降级 */
 function myersDiff(a: string[], b: string[]): EditOp[] | null {
   const n = a.length;
   const m = b.length;
+  const { aIds, bIds } = internLines(a, b);
   const maxD = Math.min(n + m, MAX_MYERS_D);
   const offset = maxD;
   const v = new Int32Array(2 * maxD + 1);
@@ -193,7 +215,7 @@ function myersDiff(a: string[], b: string[]): EditOp[] | null {
         x = v[k - 1 + offset] + 1;
       }
       let y = x - k;
-      while (x < n && y < m && a[x] === b[y]) {
+      while (x < n && y < m && aIds[x] === bIds[y]) {
         x++;
         y++;
       }

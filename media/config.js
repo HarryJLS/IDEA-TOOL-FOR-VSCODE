@@ -266,7 +266,7 @@ function readEnvTable() {
   return env;
 }
 
-function updateFieldVisibility() {
+function updateFieldVisibility(initialToolchain, skipToolchains = false) {
   const kind = $("kind").value;
   document.querySelectorAll("[data-kind]").forEach((el) => {
     const kinds = el.dataset.kind.split(",");
@@ -343,7 +343,7 @@ function updateFieldVisibility() {
   $("formIcon").replaceChildren(
     makeBadge({ kind, framework: $("framework").value }),
   );
-  renderToolchains();
+  if (!skipToolchains) renderToolchains(initialToolchain);
 }
 
 function show(config) {
@@ -374,7 +374,6 @@ function show(config) {
         ((config?.kind === "python" || config?.kind === "node") && config?.interpreter && config.interpreter !== "project"
           ? config.interpreter
           : "");
-  renderToolchains(initialToolchain);
   allowParallel = !!config?.allowParallel;
   showEnvFiles = !!(config?.envFiles && config.envFiles.length);
   $("envFiles").value = (config?.envFiles || []).join(", ");
@@ -385,7 +384,7 @@ function show(config) {
   $("source").textContent =
     config?.source || "新配置将保存在 .idea/runConfigurations/ 目录中";
   setError(config?.unsupportedReason || "");
-  updateFieldVisibility();
+  updateFieldVisibility(initialToolchain);
 }
 
 function read() {
@@ -491,7 +490,13 @@ function renderTopWidget() {
 
   $("status").textContent = `${state.configs.length} 个配置`;
 
-  // Populate chooser dropdown menu
+  if (!$("chooserMenu").classList.contains("hidden")) {
+    renderChooserMenu();
+  }
+}
+
+function renderChooserMenu() {
+  const runningSet = new Set(state.runningIds || []);
   const menu = $("chooserMenu");
   menu.replaceChildren();
   const grouped = groupConfigs(state.configs);
@@ -776,7 +781,10 @@ $("chooserBtn").addEventListener("click", (e) => {
   e.stopPropagation();
   const open = $("chooserMenu").classList.contains("hidden");
   closeMenus();
-  if (open) $("chooserMenu").classList.remove("hidden");
+  if (open) {
+    renderChooserMenu();
+    $("chooserMenu").classList.remove("hidden");
+  }
 });
 
 $("addBtn").addEventListener("click", (e) => {
@@ -824,7 +832,14 @@ document.addEventListener("click", (e) => {
   }
 });
 
-$("filterInput").addEventListener("input", renderTree);
+let filterTimer = 0;
+$("filterInput").addEventListener("input", () => {
+  if (filterTimer) clearTimeout(filterTimer);
+  filterTimer = setTimeout(() => {
+    filterTimer = 0;
+    renderTree();
+  }, 100);
+});
 $("kind").addEventListener("change", () => {
   dirty = true;
   $("toolchainPath").value = "";
@@ -836,7 +851,14 @@ $("addToolchain").addEventListener("click", () => {
   vscode.postMessage({ type: "addToolchain", kind: $("kind").value, path: $("toolchainCustomPath").value });
 });
 $("toolchainPath").addEventListener("change", () => { dirty = true; renderToolchains(); });
-$("module").addEventListener("input", () => renderToolchains());
+let moduleTimer = 0;
+$("module").addEventListener("input", () => {
+  if (moduleTimer) clearTimeout(moduleTimer);
+  moduleTimer = setTimeout(() => {
+    moduleTimer = 0;
+    renderToolchains();
+  }, 120);
+});
 $("root").addEventListener("change", () => renderToolchains());
 $("framework").addEventListener("change", () => {
   dirty = true;

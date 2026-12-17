@@ -480,6 +480,8 @@ async function initializeExtension(
 
     entriesByFile.clear();
     for (const [k, v] of nextMap) entriesByFile.set(k, v);
+    // Release raw Cargo.toml / package.json cache after full discovery completes.
+    discoveryCache.clear();
     codeLensCache.clear();
     lensesChanged.fire();
     updateFileEntryContext();
@@ -579,7 +581,7 @@ async function initializeExtension(
       buildRunner.runningCount > 0
         ? `IDEA: 正在构建 (${buildRunner.runningCount} 个任务运行中)`
         : "IDEA: 编译项目 (⌘F9 / Ctrl+F9)";
-    buildView?.update();
+    buildView?.updateStatus();
   });
 
   const findBuildProject = (id?: string): BuildProject | undefined =>
@@ -1094,6 +1096,7 @@ async function initializeExtension(
       buildView.invalidate();
     }, 450);
   };
+  let discoverTimer: ReturnType<typeof setTimeout> | undefined;
   context.subscriptions.push(
     watcher,
     watcher.onDidChange(reload),
@@ -1107,6 +1110,7 @@ async function initializeExtension(
       dispose() {
         if (timer) clearTimeout(timer);
         if (buildTimer) clearTimeout(buildTimer);
+        if (discoverTimer) clearTimeout(discoverTimer);
         discoveryCache.clear();
         entriesByFile.clear();
         codeLensCache.clear();
@@ -1116,9 +1120,13 @@ async function initializeExtension(
 
   changed();
   if (vscode.workspace.getConfiguration("starttool").get("autoDiscover", true)) {
-    void discover().catch((e) =>
-      vscode.window.showErrorMessage(`识别入口失败: ${e.message}`),
-    );
+    // Defer full-workspace entry discovery slightly so startup avoids competing with language servers.
+    discoverTimer = setTimeout(() => {
+      discoverTimer = undefined;
+      void discover().catch((e) =>
+        vscode.window.showErrorMessage(`识别入口失败: ${e.message}`),
+      );
+    }, 1500);
   }
 }
 

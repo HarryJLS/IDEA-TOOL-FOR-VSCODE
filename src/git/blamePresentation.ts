@@ -7,7 +7,11 @@ export interface BlameDateColor {
 
 /** 同一天使用同一颜色；按当前文件中的日期排序，最新一天始终最绿。 */
 export function blameDateColors(lines: BlameLine[]): Map<string, BlameDateColor> {
-  const dates = [...new Set(lines.filter((line) => !line.uncommitted && line.date).map((line) => line.date))].sort();
+  const dateSet = new Set<string>();
+  for (const line of lines) {
+    if (!line.uncommitted && line.date) dateSet.add(line.date);
+  }
+  const dates = [...dateSet].sort();
   return new Map(dates.map((date, index) => {
     const recency = dates.length <= 1 ? 1 : index / (dates.length - 1);
     return [date, {
@@ -39,7 +43,11 @@ export function blameLabel(line: BlameLine): string {
 /** 使用与姓名截断一致的字符宽度，整份文件共用列宽，滚动时不会跳动。 */
 export function blameColumnWidth(lines: BlameLine[]): number {
   let maxWidth = 1;
+  const seen = new Set<string>();
   for (const line of lines) {
+    const key = line.uncommitted ? '\0' : `${line.date}\0${line.author}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
     let width = 0;
     for (const character of blameLabel(line)) {
       width += character.codePointAt(0)! >= 0x2e80 ? 2 : 1;

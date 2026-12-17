@@ -122,10 +122,12 @@ function foldSingleChain(node: FileNode): FileNode {
   return { name, path: currentPath, type: 'dir', children };
 }
 
+const COLLATOR = new Intl.Collator();
+
 /** 目录在前、文件在后，同类按名称排序 */
 function sortNodes(nodes: FileNode[]): FileNode[] {
   return nodes.slice().sort((a, b) => {
     if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
-    return a.name.localeCompare(b.name);
+    return COLLATOR.compare(a.name, b.name);
   });
 }

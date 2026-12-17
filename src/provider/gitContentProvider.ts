@@ -38,15 +38,38 @@ export function decodeSnapshotPath(uri: vscode.Uri): string {
 export class GitContentProvider implements vscode.TextDocumentContentProvider, vscode.Disposable {
   static readonly scheme = 'git-jetlog';
 
-  /** 小型 LRU 缓存：键包含仓库根路径，多仓库切换或重复 bind 时无需清空缓存 */
-  private readonly cache = new Map<string, string>();
+  /** 有界字节 + 条数双重 LRU 缓存：键包含仓库根路径，多仓库切换或重复 bind 时无需清空缓存 */
+  private readonly cache = new Map<string, { content: string; bytes: number }>();
+  private readonly inflight = new Map<string, Promise<string>>();
+  private cacheBytes = 0;
   private static readonly CACHE_LIMIT = 64;
+  private static readonly MAX_CACHE_BYTES = 24 * 1024 * 1024;
   /** 当前绑定的仓库；多根工作区切换仓库时由外部重绑，避免注册多个同名 scheme */
   private git: IGitService | undefined;
 
   /** 绑定（或切换）数据源；缓存键已隔离仓库根路径，避免重复 bind 使 LRU 失效 */
   bind(git: IGitService): void {
     this.git = git;
+  }
+
+  private putCache(key: string, content: string): void {
+    const bytes = Buffer.byteLength(content, 'utf8');
+    const existing = this.cache.get(key);
+    if (existing) {
+      this.cacheBytes -= existing.bytes;
+      this.cache.delete(key);
+    }
+    this.cache.set(key, { content, bytes });
+    this.cacheBytes += bytes;
+    while (
+      this.cache.size > GitContentProvider.CACHE_LIMIT ||
+      (this.cacheBytes > GitContentProvider.MAX_CACHE_BYTES && this.cache.size > 1)
+    ) {
+      const oldest = this.cache.entries().next().value;
+      if (!oldest) break;
+      this.cache.delete(oldest[0]);
+      this.cacheBytes -= oldest[1].bytes;
+    }
   }
 
   async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
@@ -67,50 +90,60 @@ export class GitContentProvider implements vscode.TextDocumentContentProvider, v
         // 命中后挪到队尾，维持 LRU 顺序
         this.cache.delete(key);
         this.cache.set(key, cached);
-        return cached;
+        return cached.content;
       }
+      const pending = this.inflight.get(key);
+      if (pending) return pending;
     }
 
-    let content: string;
-    try {
-      content = await git.run(['show', `${sha}:${filePath}`], undefined, {
-        maxBytes: MAX_CONTENT_BYTES,
-        rejectBinary: true,
-      });
-    } catch (e) {
-      const errName =
-        typeof e === 'object' && e !== null && 'name' in e
-          ? String((e as { name: unknown }).name)
-          : '';
-      if (e instanceof GitBinaryError || errName === 'GitBinaryError') {
+    const load = (async (): Promise<string> => {
+      let content: string;
+      try {
+        content = await git.run(['show', `${sha}:${filePath}`], undefined, {
+          maxBytes: MAX_CONTENT_BYTES,
+          rejectBinary: true,
+        });
+      } catch (e) {
+        const errName =
+          typeof e === 'object' && e !== null && 'name' in e
+            ? String((e as { name: unknown }).name)
+            : '';
+        if (e instanceof GitBinaryError || errName === 'GitBinaryError') {
+          return '// 二进制文件，无法以文本形式预览';
+        }
+        if (e instanceof GitOutputLimitError || errName === 'GitOutputLimitError') {
+          return `// 文件超过 ${Math.round(MAX_CONTENT_BYTES / 1024)} KB 预览上限，已跳过以节省内存`;
+        }
+        const reason = e instanceof Error ? e.message : String(e);
+        return `// 无法读取该文件在 ${sha.slice(0, 7)} 中的内容\n// ${reason}`;
+      }
+
+      // 二进制内容含 NUL 字符，转文本没有意义，也不该进缓存（兼容非流式 mock 实现）
+      if (content.includes('\u0000')) {
         return '// 二进制文件，无法以文本形式预览';
       }
-      if (e instanceof GitOutputLimitError || errName === 'GitOutputLimitError') {
-        return `// 文件超过 ${Math.round(MAX_CONTENT_BYTES / 1024)} KB 预览上限，已跳过以节省内存`;
+      if (Buffer.byteLength(content) > MAX_CONTENT_BYTES) {
+        return `// 文件约 ${Math.round(Buffer.byteLength(content) / 1024)} KB，超过预览上限，已跳过以节省内存`;
       }
-      const reason = e instanceof Error ? e.message : String(e);
-      return `// 无法读取该文件在 ${sha.slice(0, 7)} 中的内容\n// ${reason}`;
-    }
 
-    // 二进制内容含 NUL 字符，转文本没有意义，也不该进缓存（兼容非流式 mock 实现）
-    if (content.includes('\u0000')) {
-      return '// 二进制文件，无法以文本形式预览';
-    }
-    if (Buffer.byteLength(content) > MAX_CONTENT_BYTES) {
-      return `// 文件约 ${Math.round(Buffer.byteLength(content) / 1024)} KB，超过预览上限，已跳过以节省内存`;
-    }
-
-    if (immutableSha) {
-      this.cache.set(key, content);
-      if (this.cache.size > GitContentProvider.CACHE_LIMIT) {
-        const oldest = this.cache.keys().next().value;
-        if (oldest !== undefined) this.cache.delete(oldest);
+      if (immutableSha) {
+        this.putCache(key, content);
       }
+      return content;
+    })();
+
+    if (!immutableSha) return load;
+    this.inflight.set(key, load);
+    try {
+      return await load;
+    } finally {
+      this.inflight.delete(key);
     }
-    return content;
   }
 
   dispose(): void {
     this.cache.clear();
+    this.inflight.clear();
+    this.cacheBytes = 0;
   }
 }

@@ -5,6 +5,7 @@ const FIELD = '\x1f';
 const RECORD = '\x1e';
 const RE_AHEAD = /ahead (\d+)/;
 const RE_BEHIND = /behind (\d+)/;
+const COLLATOR = new Intl.Collator();
 
 /**
  * 一次性读取所有本地与远程分支。
@@ -49,7 +50,7 @@ export async function listBranches(git: IGitService): Promise<BranchRef[]> {
   branches.sort((a, b) => {
     if (a.isRemote !== b.isRemote) return a.isRemote ? 1 : -1;
     if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
-    return a.name.localeCompare(b.name);
+    return COLLATOR.compare(a.name, b.name);
   });
 
   return branches;

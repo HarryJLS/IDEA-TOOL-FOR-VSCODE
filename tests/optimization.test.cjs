@@ -246,3 +246,52 @@ test('GitCliService cancels on abort and keeps the search lane independent from 
   await Promise.all([first, second]);
   assert.deepEqual(searchOrder, ['first', 'second']);
 });
+
+test('parseBlame supports compact --porcelain output and GitContentProvider deduplicates concurrent reads and enforces byte budget', async () => {
+  const { parseBlame } = loadSource('src/git/blame.ts');
+  const sha = 'b'.repeat(40);
+  const compactPorcelain = [
+    `${sha} 1 1 2`,
+    'author Alice',
+    'author-time 1748908800',
+    'summary feat: compact porcelain',
+    'filename src/app.ts',
+    '\tconst a = 1;',
+    `${sha} 2 2`,
+    '\tconst b = 2;',
+    '',
+  ].join('\n');
+  const parsed = parseBlame(compactPorcelain);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[1].author, 'Alice');
+  assert.equal(parsed[1].date, '2025-06-03');
+  assert.equal(parsed[1].summary, 'feat: compact porcelain');
+  assert.equal(parsed[1].filename, 'src/app.ts');
+
+  const { GitContentProvider } = loadSource('src/provider/gitContentProvider.ts', {});
+  let calls = 0;
+  const provider = new GitContentProvider();
+  provider.bind({
+    root: '/repo-dedup',
+    async run(args) {
+      calls++;
+      await new Promise((r) => setTimeout(r, 10));
+      return args[1].includes('big-') ? 'x'.repeat(1024 * 1024) : 'hello';
+    },
+  });
+  const uri = { path: '/same.ts', query: `sha=${sha}` };
+  const [r1, r2] = await Promise.all([
+    provider.provideTextDocumentContent(uri),
+    provider.provideTextDocumentContent(uri),
+  ]);
+  assert.equal(r1, 'hello');
+  assert.equal(r2, 'hello');
+  assert.equal(calls, 1, 'concurrent reads for same immutable blob should share one git show call');
+
+  // Byte budget (24 MB) should evict older 1 MB blobs before hitting 64-entry limit
+  for (let i = 0; i < 30; i++) {
+    await provider.provideTextDocumentContent({ path: `/big-${i}.ts`, query: `sha=${sha}` });
+  }
+  assert.ok(provider.cache.size <= 24, `expected byte-budgeted cache <= 24 entries, got ${provider.cache.size}`);
+  provider.dispose();
+});

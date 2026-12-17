@@ -124,7 +124,10 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
     webviewView.onDidChangeVisibility(
       () => {
         if (webviewView.visible) {
-          void this.refresh();
+          if (this.activeRoot && this.repoWatcherDisposables.length === 0) {
+            this.bindActiveRepo(this.activeRoot);
+          }
+          this.scheduleRefresh();
         }
       },
       null,
@@ -136,6 +139,7 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
         if (this.view === webviewView) {
           this.view = undefined;
           this.disposeViewListeners();
+          this.disposeRepoWatcher();
         }
       },
       null,
@@ -157,13 +161,30 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
     this.scheduleRefresh();
   }
 
+  private isPathInActiveRepo(fsPath: string | undefined): boolean {
+    if (!fsPath || !this.activeRoot) return true;
+    return fsPath === this.activeRoot || fsPath.startsWith(this.activeRoot + path.sep);
+  }
+
   private registerWorkspaceListeners(): void {
-    const schedule = (): void => this.scheduleRefresh();
     this.disposables.push(
-      vscode.workspace.onDidSaveTextDocument(schedule),
-      vscode.workspace.onDidCreateFiles(schedule),
-      vscode.workspace.onDidDeleteFiles(schedule),
-      vscode.workspace.onDidRenameFiles(schedule),
+      vscode.workspace.onDidSaveTextDocument((doc) => {
+        if (this.isPathInActiveRepo(doc?.uri?.fsPath)) this.scheduleRefresh();
+      }),
+      vscode.workspace.onDidCreateFiles((e) => {
+        if (!e?.files || e.files.some((u) => this.isPathInActiveRepo(u?.fsPath))) this.scheduleRefresh();
+      }),
+      vscode.workspace.onDidDeleteFiles((e) => {
+        if (!e?.files || e.files.some((u) => this.isPathInActiveRepo(u?.fsPath))) this.scheduleRefresh();
+      }),
+      vscode.workspace.onDidRenameFiles((e) => {
+        if (
+          !e?.files ||
+          e.files.some((f) => this.isPathInActiveRepo(f?.oldUri?.fsPath) || this.isPathInActiveRepo(f?.newUri?.fsPath))
+        ) {
+          this.scheduleRefresh();
+        }
+      }),
       vscode.workspace.onDidChangeWorkspaceFolders(() => {
         this.repos = [];
         this.reposLoaded = false;
@@ -291,9 +312,9 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
     }
 
     if (!this.reposLoaded) {
+      const resolved = await Promise.all(folders.map((folder) => this.resolveGitRoot(folder.uri.fsPath)));
       const found: Array<{ root: string; name: string }> = [];
-      for (const folder of folders) {
-        const root = await this.resolveGitRoot(folder.uri.fsPath);
+      for (const root of resolved) {
         if (root && !found.some((r) => r.root === root)) {
           found.push({ root, name: path.basename(root) });
         }

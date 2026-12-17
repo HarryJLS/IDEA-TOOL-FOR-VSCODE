@@ -48,14 +48,24 @@ export function pickWebDevScript(pkg: any): string | undefined {
 }
 
 function detectRustFramework(text: string, manifest?: string): string | undefined {
-  const combined = `${text}\n${manifest || ""}`;
-  if (/\baxum\b/.test(combined)) return "axum";
-  if (/\bactix[-_]web\b/.test(combined)) return "actix";
-  if (/\brocket\b/.test(combined)) return "rocket";
-  if (/\bwarp\b/.test(combined)) return "warp";
-  if (/\bpoem\b/.test(combined)) return "poem";
-  if (/\bsalvo\b/.test(combined)) return "salvo";
+  const has = (re: RegExp) => re.test(text) || (manifest ? re.test(manifest) : false);
+  if (has(/\baxum\b/)) return "axum";
+  if (has(/\bactix[-_]web\b/)) return "actix";
+  if (has(/\brocket\b/)) return "rocket";
+  if (has(/\bwarp\b/)) return "warp";
+  if (has(/\bpoem\b/)) return "poem";
+  if (has(/\bsalvo\b/)) return "salvo";
   return undefined;
+}
+
+function lineAtOffset(text: string, index: number): number {
+  let lines = 0;
+  let pos = text.indexOf("\n");
+  while (pos !== -1 && pos < index) {
+    lines++;
+    pos = text.indexOf("\n", pos + 1);
+  }
+  return lines;
 }
 
 function detectGoFramework(text: string): string | undefined {
@@ -98,7 +108,7 @@ export function discoverFile(
   ) => {
     entries.push({
       file,
-      line: text.slice(0, index).split("\n").length - 1,
+      line: lineAtOffset(text, index),
       config: makeConfig(root, kind, entry, name, extra),
     });
   };

@@ -151,122 +151,131 @@ function offsetToLine(lineStarts: number[], offset: number): number {
   return Math.max(0, hi);
 }
 
+function isTripleQuoteAt(text: string, i: number, code: number): boolean {
+  return (
+    i + 2 < text.length &&
+    text.charCodeAt(i) === code &&
+    text.charCodeAt(i + 1) === code &&
+    text.charCodeAt(i + 2) === code
+  );
+}
+
 /** Replace comments with spaces while preserving newlines and string literals. */
 function stripComments(text: string, style: "c" | "py" | "rust"): string {
-  const out: string[] = [];
+  const chunks: string[] = [];
+  let segStart = 0;
   let i = 0;
   const n = text.length;
 
   while (i < n) {
-    const ch = text[i];
+    const ch = text.charCodeAt(i);
 
     if (style === "py") {
-      // Triple-quoted strings
-      if (
-        (ch === '"' || ch === "'") &&
-        text[i + 1] === ch &&
-        text[i + 2] === ch
-      ) {
-        const quote = ch + ch + ch;
-        out.push(quote);
+      // Triple-quoted strings (" = 34, ' = 39)
+      if ((ch === 34 || ch === 39) && isTripleQuoteAt(text, i, ch)) {
         i += 3;
         while (i < n) {
-          if (text[i] === "\\" && i + 1 < n) {
-            out.push(text[i], text[i + 1]);
+          if (text.charCodeAt(i) === 92 && i + 1 < n) {
             i += 2;
             continue;
           }
-          if (text.slice(i, i + 3) === quote) {
-            out.push(quote);
+          if (isTripleQuoteAt(text, i, ch)) {
             i += 3;
             break;
           }
-          out.push(text[i++]);
-        }
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        const quote = ch;
-        out.push(quote);
-        i++;
-        while (i < n && text[i] !== "\n") {
-          if (text[i] === "\\" && i + 1 < n) {
-            out.push(text[i], text[i + 1]);
-            i += 2;
-            continue;
-          }
-          const c = text[i++];
-          out.push(c);
-          if (c === quote) break;
-        }
-        continue;
-      }
-      if (ch === "#") {
-        while (i < n && text[i] !== "\n") {
-          out.push(" ");
           i++;
         }
         continue;
       }
-      out.push(ch);
+      if (ch === 34 || ch === 39) {
+        const quote = ch;
+        i++;
+        while (i < n && text.charCodeAt(i) !== 10) {
+          if (text.charCodeAt(i) === 92 && i + 1 < n) {
+            i += 2;
+            continue;
+          }
+          if (text.charCodeAt(i++) === quote) break;
+        }
+        continue;
+      }
+      // '#' = 35
+      if (ch === 35) {
+        if (i > segStart) chunks.push(text.slice(segStart, i));
+        const commentStart = i;
+        while (i < n && text.charCodeAt(i) !== 10) i++;
+        chunks.push(" ".repeat(i - commentStart));
+        segStart = i;
+        continue;
+      }
       i++;
       continue;
     }
 
-    // C-style languages (Java, Kotlin, Go, TS/JS, Rust)
-    if (ch === '"' || ch === "'" || ch === "`") {
+    // C-style languages (Java, Kotlin, Go, TS/JS, Rust): " = 34, ' = 39, ` = 96
+    if (ch === 34 || ch === 39 || ch === 96) {
       // Rust raw strings r#"..."# and lifetimes 'a
-      if (ch === "'" && style === "rust") {
+      if (ch === 39 && style === "rust") {
         // Avoid treating Rust lifetime `'a` or `'static` as a multi-line char literal
-        if (i + 2 < n && text[i + 1] !== "\\" && text[i + 2] !== "'") {
-          out.push(ch);
+        if (i + 2 < n && text.charCodeAt(i + 1) !== 92 && text.charCodeAt(i + 2) !== 39) {
           i++;
           continue;
         }
       }
       const quote = ch;
-      out.push(quote);
       i++;
       while (i < n) {
-        const c = text[i];
-        if (c === "\\" && quote !== "`" && i + 1 < n) {
-          out.push(c, text[i + 1]);
+        const c = text.charCodeAt(i);
+        if (c === 92 && quote !== 96 && i + 1 < n) {
           i += 2;
           continue;
         }
-        out.push(c);
         i++;
         if (c === quote) break;
-        if (c === "\n" && quote !== "`") break;
+        if (c === 10 && quote !== 96) break;
       }
       continue;
     }
 
-    if (ch === "/" && i + 1 < n && text[i + 1] === "/") {
-      while (i < n && text[i] !== "\n") {
-        out.push(" ");
-        i++;
+    // '/' = 47, '*' = 42
+    if (ch === 47 && i + 1 < n) {
+      const next = text.charCodeAt(i + 1);
+      if (next === 47) {
+        if (i > segStart) chunks.push(text.slice(segStart, i));
+        const commentStart = i;
+        while (i < n && text.charCodeAt(i) !== 10) i++;
+        chunks.push(" ".repeat(i - commentStart));
+        segStart = i;
+        continue;
       }
-      continue;
-    }
-    if (ch === "/" && i + 1 < n && text[i + 1] === "*") {
-      out.push(" ", " ");
-      i += 2;
-      while (i < n) {
-        if (text[i] === "*" && i + 1 < n && text[i + 1] === "/") {
-          out.push(" ", " ");
-          i += 2;
-          break;
+      if (next === 42) {
+        if (i > segStart) chunks.push(text.slice(segStart, i));
+        let spaceRun = 2;
+        i += 2;
+        while (i < n) {
+          if (text.charCodeAt(i) === 42 && i + 1 < n && text.charCodeAt(i + 1) === 47) {
+            spaceRun += 2;
+            i += 2;
+            break;
+          }
+          if (text.charCodeAt(i) === 10) {
+            if (spaceRun > 0) { chunks.push(" ".repeat(spaceRun)); spaceRun = 0; }
+            chunks.push("\n");
+          } else {
+            spaceRun++;
+          }
+          i++;
         }
-        out.push(text[i] === "\n" ? "\n" : " ");
-        i++;
+        if (spaceRun > 0) chunks.push(" ".repeat(spaceRun));
+        segStart = i;
+        continue;
       }
-      continue;
     }
-    out.push(ch);
     i++;
   }
-  return out.join("");
+  if (segStart === 0) return text;
+  if (segStart < n) chunks.push(text.slice(segStart));
+  return chunks.join("");
 }
 
 function findMatchingDelimiter(
@@ -306,22 +315,23 @@ function findMatchingDelimiter(
 
 /** Mark literal contents so regex extractors cannot index sample code inside strings. */
 function codeMask(text: string, style: "c" | "py" | "rust" = "c"): Uint8Array {
-  const mask = new Uint8Array(text.length).fill(1);
-  for (let i = 0; i < text.length; i++) {
-    const quote = text[i];
-    if (quote !== '"' && quote !== "'" && quote !== "`") continue;
-    if (style === "rust" && quote === "'" && text[i + 1] !== "\\" && text[i + 2] !== "'") continue;
+  const n = text.length;
+  const mask = new Uint8Array(n).fill(1);
+  for (let i = 0; i < n; i++) {
+    const quote = text.charCodeAt(i);
+    if (quote !== 34 && quote !== 39 && quote !== 96) continue;
+    if (style === "rust" && quote === 39 && text.charCodeAt(i + 1) !== 92 && text.charCodeAt(i + 2) !== 39) continue;
     const start = i;
-    const triple = style === "py" && text.slice(i, i + 3) === quote.repeat(3);
+    const triple = style === "py" && isTripleQuoteAt(text, i, quote);
     if (triple) i += 2;
-    while (++i < text.length) {
-      if (text[i] === "\\") { i++; continue; }
-      if (triple ? text.slice(i, i + 3) === quote.repeat(3) : text[i] === quote) {
+    while (++i < n) {
+      if (text.charCodeAt(i) === 92) { i++; continue; }
+      if (triple ? isTripleQuoteAt(text, i, quote) : text.charCodeAt(i) === quote) {
         if (triple) i += 2;
         break;
       }
     }
-    mask.fill(0, start, Math.min(i + 1, text.length));
+    mask.fill(0, start, Math.min(i + 1, n));
   }
   return mask;
 }
@@ -448,6 +458,10 @@ function parseJvmRoutes(
   // Scan top-level and class-body tokens
   let i = 0;
   const n = clean.length;
+  const annotationY = /@([A-Za-z_][\w.]*)/y;
+  const wordY = /[A-Za-z_]\w*/y;
+  const classDeclY =
+    /(?:class|interface|object|record)\s+([A-Za-z_]\w*)(?:<[^>]*>)?(?:\s*\([^)]*\))?(?:\s+(?:extends|:)\s+([A-Za-z_][\w.]*))?/y;
 
   while (i < n) {
     const ch = clean[i];
@@ -503,7 +517,8 @@ function parseJvmRoutes(
 
     // Annotation: @Name or @Name(...)
     if (ch === "@") {
-      const nameMatch = /^@([A-Za-z_][\w.]*)/.exec(clean.slice(i));
+      annotationY.lastIndex = i;
+      const nameMatch = annotationY.exec(clean);
       if (nameMatch) {
         const fullName = nameMatch[1];
         const simpleName = fullName.includes(".")
@@ -511,7 +526,11 @@ function parseJvmRoutes(
           : fullName;
         const line = offsetToLine(lineStarts, i);
         let nextIdx = i + nameMatch[0].length;
-        while (nextIdx < n && /\s/.test(clean[nextIdx])) nextIdx++;
+        while (nextIdx < n) {
+          const ws = clean.charCodeAt(nextIdx);
+          if (ws !== 32 && ws !== 9 && ws !== 10 && ws !== 13 && ws !== 12) break;
+          nextIdx++;
+        }
         let args = "";
         if (clean[nextIdx] === "(") {
           const closeIdx = findMatchingDelimiter(clean, nextIdx, "(", ")");
@@ -527,8 +546,10 @@ function parseJvmRoutes(
     }
 
     // Class / interface / object / record declaration
-    if (/[a-zA-Z_]/.test(ch)) {
-      const wordMatch = /^[A-Za-z_]\w*/.exec(clean.slice(i));
+    const chCode = ch.charCodeAt(0);
+    if ((chCode >= 65 && chCode <= 90) || (chCode >= 97 && chCode <= 122) || chCode === 95) {
+      wordY.lastIndex = i;
+      const wordMatch = wordY.exec(clean);
       if (!wordMatch) {
         i++;
         continue;
@@ -547,10 +568,8 @@ function parseJvmRoutes(
           i += word.length;
           continue;
         }
-        const declMatch =
-          /^(?:class|interface|object|record)\s+([A-Za-z_]\w*)(?:<[^>]*>)?(?:\s*\([^)]*\))?(?:\s+(?:extends|:)\s+([A-Za-z_][\w.]*))?/.exec(
-            clean.slice(i),
-          );
+        classDeclY.lastIndex = i;
+        const declMatch = classDeclY.exec(clean);
         if (declMatch) {
           const className = declMatch[1];
           const superClass = declMatch[2];
@@ -1238,11 +1257,12 @@ function parseTsJsRoutes(file: string, text: string): FileRouteAnalysis {
   }
 
   // 4. Parse NestJS / Routing-Controllers decorators
-  parseNestDecorators(clean, lineStarts, constants, routes);
+  parseNestDecorators(clean, code, lineStarts, constants, routes);
 
   // 4.5. Parse Next.js (app/api/.../route.ts, pages/api/...) and Nuxt (server/api/...) file-based API routes
   parseFileBasedTsRoutes(file, clean, lineStarts, routes);
 
+  const isFastifyFile = /from\s*['"]fastify['"]/.test(clean);
   // 5. Parse Express / Koa / Fastify / Hono routers & cross-file mounts
   const routerPrefixes = new Map<string, string>();
   const routerVars = new Set<string>();
@@ -1427,7 +1447,7 @@ function parseTsJsRoutes(file: string, text: string): FileRouteAnalysis {
       }
       const pRes = resolveStringExpression(args[0], constants);
       if ((!pRes.resolved || pRes.value) && (pRes.value.startsWith("/") || localPrefix || !pRes.resolved)) {
-        const framework: RouteFramework = /fastify/i.test(recv) || /from\s*['"]fastify['"]/.test(clean)
+        const framework: RouteFramework = /fastify/i.test(recv) || isFastifyFile
           ? "Fastify"
           : /hono/i.test(recv)
             ? "Hono"
@@ -1494,11 +1514,11 @@ function parseTsJsRoutes(file: string, text: string): FileRouteAnalysis {
 
 function parseNestDecorators(
   clean: string,
+  code: Uint8Array,
   lineStarts: number[],
   constants: Record<string, string>,
   routes: RawRoute[],
 ): void {
-  const code = codeMask(clean);
   const controllerRe =
     /@(?:Controller|JsonController)\s*\(([\s\S]*?)\)\s*(?:@[A-Za-z_$][\w$]*(?:\([^)]*\))?\s*)*(?:export\s+)?(?:default\s+)?class\s+([A-Za-z_$][\w$]*)[^{]*\{/g;
   let cm: RegExpExecArray | null;
@@ -1864,45 +1884,44 @@ function parsePythonRoutes(file: string, text: string): FileRouteAnalysis {
   }
 
   // 6. Detect Django path(...) / re_path(...) / url(...)
-  const djangoRe = /\b(path|re_path|url)\s*\(/g;
-  while ((m = djangoRe.exec(clean)) !== null) {
-    if (!code[m.index]) continue;
-    // Only consider Django calls in files that reference django.urls or urlpatterns
-    if (!/\b(?:urlpatterns|django\.urls|django\.conf\.urls)\b/.test(clean)) {
-      break;
-    }
-    const fn = m[1];
-    const openIdx = m.index + m[0].length - 1;
-    const closeIdx = findMatchingDelimiter(clean, openIdx, "(", ")");
-    if (closeIdx <= openIdx) continue;
+  // Only consider Django calls in files that reference django.urls or urlpatterns
+  if (/\b(?:urlpatterns|django\.urls|django\.conf\.urls)\b/.test(clean)) {
+    const djangoRe = /\b(path|re_path|url)\s*\(/g;
+    while ((m = djangoRe.exec(clean)) !== null) {
+      if (!code[m.index]) continue;
+      const fn = m[1];
+      const openIdx = m.index + m[0].length - 1;
+      const closeIdx = findMatchingDelimiter(clean, openIdx, "(", ")");
+      if (closeIdx <= openIdx) continue;
 
-    const line = offsetToLine(lineStarts, m.index);
-    const args = splitTopLevelCommas(clean.slice(openIdx + 1, closeIdx));
-    if (args.length < 2) continue;
+      const line = offsetToLine(lineStarts, m.index);
+      const args = splitTopLevelCommas(clean.slice(openIdx + 1, closeIdx));
+      if (args.length < 2) continue;
 
-    const pRes = resolveStringExpression(args[0], constants);
-    const cleanedPath =
-      fn === "re_path" || fn === "url"
-        ? simplifyDjangoRegexPath(pRes.value)
-        : pRes.value;
+      const pRes = resolveStringExpression(args[0], constants);
+      const cleanedPath =
+        fn === "re_path" || fn === "url"
+          ? simplifyDjangoRegexPath(pRes.value)
+          : pRes.value;
 
-    const includeMatch = /\binclude\s*\(\s*(?:\(\s*)?(['"])([^'"]+)\1/.exec(
-      args[1],
-    );
-    if (includeMatch) {
-      mounts.push({
-        kind: "django-include",
-        prefix: normalizeRoutePath(cleanedPath),
-        targetModule: includeMatch[2],
-      });
-    } else {
-      routes.push({
-        method: "ANY",
-        path: normalizeRoutePath(cleanedPath),
-        line,
-        handler: extractPythonViewName(args[1]),
-        framework: "Django",
-      });
+      const includeMatch = /\binclude\s*\(\s*(?:\(\s*)?(['"])([^'"]+)\1/.exec(
+        args[1],
+      );
+      if (includeMatch) {
+        mounts.push({
+          kind: "django-include",
+          prefix: normalizeRoutePath(cleanedPath),
+          targetModule: includeMatch[2],
+        });
+      } else {
+        routes.push({
+          method: "ANY",
+          path: normalizeRoutePath(cleanedPath),
+          line,
+          handler: extractPythonViewName(args[1]),
+          framework: "Django",
+        });
+      }
     }
   }
 
@@ -1974,6 +1993,7 @@ function parseRustRoutes(file: string, text: string): FileRouteAnalysis {
     if (res.resolved && res.value) constants[m[1]] = res.value;
   }
 
+  const isRocketFile = /\brocket::/.test(clean);
   // 1. Attribute macros: #[get("/users/{id}")], #[post("/create")], #[route("/x", method = "GET")]
   const attrRe =
     /#\[\s*(?:actix_web::|rocket::)?(get|post|put|delete|patch|head|options|route)\s*\(([^)]*)\)\s*\]/g;
@@ -2002,7 +2022,7 @@ function parseRustRoutes(file: string, text: string): FileRouteAnalysis {
       }
     }
 
-    const isRocket = /<[^>]+>/.test(pRes.value) || /\brocket::/.test(clean);
+    const isRocket = /<[^>]+>/.test(pRes.value) || isRocketFile;
     routes.push({
       method,
       path: normalizeRoutePath(pRes.value),
@@ -2014,7 +2034,7 @@ function parseRustRoutes(file: string, text: string): FileRouteAnalysis {
   }
 
   // 2. Actix web::scope("/api") ... .route("/users", web::get().to(h)) / .service(fn)
-  parseRustScopedCalls(clean, lineStarts, constants, routes, mounts);
+  parseRustScopedCalls(clean, code, lineStarts, constants, routes, mounts);
 
   // 3. Rocket .mount("/api/v1", routes![fn1, fn2])
   const mountRe = /\.mount\s*\(\s*([^,]+),\s*routes!\s*\[([^\]]*)\]/g;
@@ -2039,12 +2059,12 @@ function parseRustRoutes(file: string, text: string): FileRouteAnalysis {
 
 function parseRustScopedCalls(
   clean: string,
+  code: Uint8Array,
   lineStarts: number[],
   constants: Record<string, string>,
   routes: RawRoute[],
   mounts: RouteMount[],
 ): void {
-  const code = codeMask(clean, "rust");
   const functions: Array<{ name: string; start: number; end: number }> = [];
   const functionRe = /\bfn\s+([A-Za-z_]\w*)\s*(?:<[^>]*>\s*)?\(/g;
   let fm: RegExpExecArray | null;
@@ -2059,33 +2079,49 @@ function parseRustScopedCalls(
     if (end > brace) functions.push({ name: fm[1], start: brace, end });
   }
   const ownerAt = (offset: number) => functions.find((fn) => fn.start < offset && offset < fn.end)?.name;
+  const scopeY = /(?:web::)?scope\s*\(/y;
+  const nestY = /\.nest\s*\(/y;
+  const routeY = /\.route\s*\(/y;
+  const svcY = /\.service\s*\(/y;
   // Recursively scan web::scope(...) and .nest(...) blocks so nested prefixes compose cleanly.
   const scanRange = (start: number, end: number, prefix: string): void => {
     let i = start;
     while (i < end) {
       if (!code[i]) { i++; continue; }
-      // Check web::scope("...")
-      const scopeMatch = /^(?:web::)?scope\s*\(/.exec(clean.slice(i, Math.min(end, i + 40)));
-      if (scopeMatch) {
-        const openIdx = i + scopeMatch[0].length - 1;
-        const closeIdx = findMatchingDelimiter(clean, openIdx, "(", ")");
-        if (closeIdx > openIdx && closeIdx < end) {
-          const pRes = resolveStringExpression(
-            clean.slice(openIdx + 1, closeIdx),
-            constants,
-          );
-          const nextPrefix = pRes.value ? joinRoutePaths(prefix, pRes.value) : prefix;
-          // Scope chain runs until matching enclosing ')' or ';'
-          const chainEnd = findRustChainEnd(clean, closeIdx + 1, end);
-          scanRange(closeIdx + 1, chainEnd, nextPrefix);
-          i = chainEnd;
-          continue;
+      const c = clean.charCodeAt(i);
+      // Fast-path: only check regexes on '.', 'w', or 's' ('.' = 46, 's' = 115, 'w' = 119)
+      if (c === 119 || c === 115) {
+        scopeY.lastIndex = i;
+        const scopeMatch = scopeY.exec(clean);
+        if (scopeMatch && i + scopeMatch[0].length <= end) {
+          const openIdx = i + scopeMatch[0].length - 1;
+          const closeIdx = findMatchingDelimiter(clean, openIdx, "(", ")");
+          if (closeIdx > openIdx && closeIdx < end) {
+            const pRes = resolveStringExpression(
+              clean.slice(openIdx + 1, closeIdx),
+              constants,
+            );
+            const nextPrefix = pRes.value ? joinRoutePaths(prefix, pRes.value) : prefix;
+            // Scope chain runs until matching enclosing ')' or ';'
+            const chainEnd = findRustChainEnd(clean, closeIdx + 1, end);
+            scanRange(closeIdx + 1, chainEnd, nextPrefix);
+            i = chainEnd;
+            continue;
+          }
         }
+        i++;
+        continue;
+      }
+
+      if (c !== 46) {
+        i++;
+        continue;
       }
 
       // Check Axum .nest("/api", Router::new()...)
-      const nestMatch = /^\.nest\s*\(/.exec(clean.slice(i, Math.min(end, i + 20)));
-      if (nestMatch) {
+      nestY.lastIndex = i;
+      const nestMatch = nestY.exec(clean);
+      if (nestMatch && i + nestMatch[0].length <= end) {
         const openIdx = i + nestMatch[0].length - 1;
         const closeIdx = findMatchingDelimiter(clean, openIdx, "(", ")");
         if (closeIdx > openIdx && closeIdx < end) {
@@ -2113,8 +2149,9 @@ function parseRustScopedCalls(
       }
 
       // Check .route("/path", get(h1).post(h2)) or .route("/path", web::get().to(h))
-      const routeMatch = /^\.route\s*\(/.exec(clean.slice(i, Math.min(end, i + 20)));
-      if (routeMatch) {
+      routeY.lastIndex = i;
+      const routeMatch = routeY.exec(clean);
+      if (routeMatch && i + routeMatch[0].length <= end) {
         const openIdx = i + routeMatch[0].length - 1;
         const closeIdx = findMatchingDelimiter(clean, openIdx, "(", ")");
         if (closeIdx > openIdx && closeIdx < end) {
@@ -2171,8 +2208,9 @@ function parseRustScopedCalls(
       }
 
       // Check Actix .service(handler_fn) inside a non-empty scope
-      const svcMatch = /^\.service\s*\(/.exec(clean.slice(i, Math.min(end, i + 20)));
-      if (svcMatch) {
+      svcY.lastIndex = i;
+      const svcMatch = svcY.exec(clean);
+      if (svcMatch && i + svcMatch[0].length <= end) {
         const openIdx = i + svcMatch[0].length - 1;
         const closeIdx = findMatchingDelimiter(clean, openIdx, "(", ")");
         if (closeIdx > openIdx && closeIdx < end) {

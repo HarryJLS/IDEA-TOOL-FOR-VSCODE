@@ -155,7 +155,13 @@ export function parsePorcelainStatus(out: string): WorkingFileChange[] {
     });
   }
 
-  return items.sort((a, b) => a.path.localeCompare(b.path));
+  return items.sort(compareChangePath);
+}
+
+const COLLATOR = new Intl.Collator();
+
+function compareChangePath(a: WorkingFileChange, b: WorkingFileChange): number {
+  return COLLATOR.compare(a.path, b.path);
 }
 
 function resolveStatus(xy: string): WorkingChangeStatus {
@@ -528,16 +534,12 @@ export async function rollbackFiles(
       await git.run(['rm', '--cached', '-q', '--', ...stagedAdded]);
     }
     if (options.deleteUnversioned) {
-      for (const p of stagedAdded) {
-        await removeRepoFile(git.root, p);
-      }
+      await Promise.all(stagedAdded.map((p) => removeRepoFile(git.root, p)));
     }
   }
 
   if (options.deleteUnversioned && unversioned.length > 0) {
-    for (const p of unversioned) {
-      await removeRepoFile(git.root, p);
-    }
+    await Promise.all(unversioned.map((p) => removeRepoFile(git.root, p)));
   }
 }
 

@@ -47,18 +47,25 @@ export function rustupToolchainName(executablePath: string): string | undefined 
 // Accept an executable, its bin directory, or an unpacked installation directory.
 export async function resolveToolchain(kind: ToolchainKind, value: string): Promise<string> {
   const base = expandToolchainPath(value);
+  // Fast fail when base itself does not exist: avoids 3-5 redundant child stat syscalls on missing PATH entries.
+  const baseStat = await fs.stat(base).catch(() => undefined);
+  if (!baseStat) {
+    throw new Error(`路径中找不到可执行的 ${binary(kind)}: ${base}`);
+  }
   const names = kind === "python" ? ["python3", "python"] : [binary(kind)];
-  const candidates = [base];
-  for (const name of names) {
-    const executable = name + (process.platform === "win32" ? ".exe" : "");
-    candidates.push(path.join(base, executable), path.join(base, "bin", executable));
-    if (kind === "java") candidates.push(path.join(base, "Contents", "Home", "bin", executable));
-    if (kind === "go") candidates.push(path.join(base, "libexec", "bin", executable));
-    if (kind === "python" && process.platform === "win32") candidates.push(path.join(base, "Scripts", executable));
+  const candidates = baseStat.isFile() ? [base] : [];
+  if (baseStat.isDirectory()) {
+    for (const name of names) {
+      const executable = name + (process.platform === "win32" ? ".exe" : "");
+      candidates.push(path.join(base, executable), path.join(base, "bin", executable));
+      if (kind === "java") candidates.push(path.join(base, "Contents", "Home", "bin", executable));
+      if (kind === "go") candidates.push(path.join(base, "libexec", "bin", executable));
+      if (kind === "python" && process.platform === "win32") candidates.push(path.join(base, "Scripts", executable));
+    }
   }
   for (const candidate of candidates) {
     try {
-      if (!(await fs.stat(candidate)).isFile()) continue;
+      if (candidate !== base && !(await fs.stat(candidate)).isFile()) continue;
       await fs.access(candidate, process.platform === "win32" ? fs.constants.F_OK : fs.constants.X_OK);
       if (kind === "java" && process.platform === "darwin" && candidate === "/usr/bin/java") {
         const home = await new Promise<string>((resolve, reject) => {
@@ -74,15 +81,28 @@ export async function resolveToolchain(kind: ToolchainKind, value: string): Prom
 }
 
 const probeCache = new Map<string, { mtimeMs: number; version: string }>();
+const negativeProbeCache = new Map<string, { ts: number; message: string }>();
 const inflightProbes = new Map<string, Promise<string>>();
 const MAX_PROBE_CACHE = 128;
+const NEGATIVE_PROBE_TTL_MS = 30_000;
 
 export function clearToolchainProbeCache(): void {
   probeCache.clear();
+  negativeProbeCache.clear();
 }
 
-export async function probeToolchain(kind: ToolchainKind, value: string): Promise<string> {
-  const executable = await resolveToolchain(kind, value);
+async function readJavaReleaseVersion(javaExecutable: string): Promise<string | undefined> {
+  try {
+    const javaHome = path.dirname(path.dirname(javaExecutable));
+    const text = await fs.readFile(path.join(javaHome, "release"), "utf8");
+    const match = /^JAVA_VERSION="([\d][\w.+-]*)"/m.exec(text);
+    return match?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
+async function probeResolvedExecutable(kind: ToolchainKind, executable: string): Promise<string> {
   const stat = await fs.stat(executable).catch(() => undefined);
   const mtimeMs = stat?.mtimeMs ?? 0;
   const cacheKey = `${kind}:${executable}`;
@@ -90,37 +110,72 @@ export async function probeToolchain(kind: ToolchainKind, value: string): Promis
   if (cached && mtimeMs > 0 && cached.mtimeMs === mtimeMs) {
     return cached.version;
   }
+  const neg = negativeProbeCache.get(cacheKey);
+  if (neg && Date.now() - neg.ts < NEGATIVE_PROBE_TTL_MS) {
+    throw new Error(neg.message);
+  }
   const inflight = inflightProbes.get(cacheKey);
   if (inflight) return inflight;
 
   const task = (async () => {
-    const args = kind === "java" ? ["-version"] : kind === "go" ? ["version"] : ["--version"];
-    const outputOf = (command: string, params: string[]) => new Promise<string>((resolve, reject) => {
-      execFile(command, params, {
-        timeout: 2500, maxBuffer: 32 * 1024, windowsHide: true,
-        env: { ...process.env, ...(kind === "go" ? { GOTOOLCHAIN: "local" } : {}), ...(kind === "rust" ? { RUSTUP_AUTO_INSTALL: "0" } : {}) },
-      }, (error, stdout, stderr) => error ? reject(new Error(`无法检测版本: ${error.message}`)) : resolve(`${stdout}\n${stderr}`.trim()));
-    });
-    let output = await outputOf(executable, args);
-    if (kind === "rust") {
-      if (!/\bcargo\s+\d/.test(output)) throw new Error("该路径不是有效的 Cargo 安装");
-      output = await outputOf(path.join(path.dirname(executable), process.platform === "win32" ? "rustc.exe" : "rustc"), ["--version"]);
-    }
-    const pattern = kind === "java" ? /(?:openjdk|java)\s+(?:version\s+)?"?([\d][\w.+-]*)/i
-      : kind === "go" ? /\bgo version go([\w.+-]+)/
-      : kind === "rust" ? /\brustc\s+([\w.+-]+)/
-      : kind === "python" ? /\bPython\s+([\w.+-]+)/ : /^(v?\d[\w.+-]*)$/m;
-    const version = pattern.exec(output)?.[1];
-    if (!version) throw new Error(`该路径不是有效的 ${kind} 安装`);
-    const normalized = version.replace(/^v/, "");
-    if (mtimeMs > 0) {
-      if (probeCache.size >= MAX_PROBE_CACHE) {
-        const firstKey = probeCache.keys().next().value;
-        if (firstKey !== undefined) probeCache.delete(firstKey);
+    try {
+      if (kind === "java") {
+        const fastVersion = await readJavaReleaseVersion(executable);
+        if (fastVersion) {
+          if (mtimeMs > 0) {
+            if (probeCache.size >= MAX_PROBE_CACHE) {
+              const firstKey = probeCache.keys().next().value;
+              if (firstKey !== undefined) probeCache.delete(firstKey);
+            }
+            probeCache.set(cacheKey, { mtimeMs, version: fastVersion });
+          }
+          return fastVersion;
+        }
       }
-      probeCache.set(cacheKey, { mtimeMs, version: normalized });
+      const args = kind === "java" ? ["-version"] : kind === "go" ? ["version"] : ["--version"];
+      const outputOf = (command: string, params: string[]) => new Promise<string>((resolve, reject) => {
+        execFile(command, params, {
+          timeout: 2500, maxBuffer: 32 * 1024, windowsHide: true,
+          env: { ...process.env, ...(kind === "go" ? { GOTOOLCHAIN: "local" } : {}), ...(kind === "rust" ? { RUSTUP_AUTO_INSTALL: "0" } : {}) },
+        }, (error, stdout, stderr) => error ? reject(new Error(`无法检测版本: ${error.message}`)) : resolve(`${stdout}\n${stderr}`.trim()));
+      });
+      let output: string;
+      if (kind === "rust") {
+        const rustcPath = path.join(path.dirname(executable), process.platform === "win32" ? "rustc.exe" : "rustc");
+        const [cargoOut, rustcOut] = await Promise.all([
+          outputOf(executable, args),
+          outputOf(rustcPath, ["--version"]),
+        ]);
+        if (!/\bcargo\s+\d/.test(cargoOut)) throw new Error("该路径不是有效的 Cargo 安装");
+        output = rustcOut;
+      } else {
+        output = await outputOf(executable, args);
+      }
+      const pattern = kind === "java" ? /(?:openjdk|java)\s+(?:version\s+)?"?([\d][\w.+-]*)/i
+        : kind === "go" ? /\bgo version go([\w.+-]+)/
+        : kind === "rust" ? /\brustc\s+([\w.+-]+)/
+        : kind === "python" ? /\bPython\s+([\w.+-]+)/ : /^(v?\d[\w.+-]*)$/m;
+      const version = pattern.exec(output)?.[1];
+      if (!version) throw new Error(`该路径不是有效的 ${kind} 安装`);
+      const normalized = version.replace(/^v/, "");
+      if (mtimeMs > 0) {
+        if (probeCache.size >= MAX_PROBE_CACHE) {
+          const firstKey = probeCache.keys().next().value;
+          if (firstKey !== undefined) probeCache.delete(firstKey);
+        }
+        probeCache.set(cacheKey, { mtimeMs, version: normalized });
+      }
+      negativeProbeCache.delete(cacheKey);
+      return normalized;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (negativeProbeCache.size >= MAX_PROBE_CACHE) {
+        const firstKey = negativeProbeCache.keys().next().value;
+        if (firstKey !== undefined) negativeProbeCache.delete(firstKey);
+      }
+      negativeProbeCache.set(cacheKey, { ts: Date.now(), message });
+      throw error;
     }
-    return normalized;
   })();
 
   inflightProbes.set(cacheKey, task);
@@ -129,6 +184,11 @@ export async function probeToolchain(kind: ToolchainKind, value: string): Promis
   } finally {
     inflightProbes.delete(cacheKey);
   }
+}
+
+export async function probeToolchain(kind: ToolchainKind, value: string): Promise<string> {
+  const executable = await resolveToolchain(kind, value);
+  return probeResolvedExecutable(kind, executable);
 }
 
 export interface ScanOptions {
@@ -213,24 +273,32 @@ export async function scanToolchains(saved: ToolchainPaths = {}, options: ScanOp
     ...TOOLCHAIN_KINDS.map(kind => installations(kind, path.join(miseDir, "installs", ({ java: "java", go: "go", rust: "rust", python: "python", node: "node" })[kind]), "mise")),
   ]);
   if (options.system !== false) {
-    for (const prefix of new Set([env.HOMEBREW_PREFIX, "/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"].filter(Boolean) as string[])) {
-      const formulas = [...await children(path.join(prefix, "opt")), ...await children(path.join(prefix, "Cellar"))];
-      for (const formula of formulas) {
-        const name = path.basename(formula);
-        const kind = /^(openjdk|temurin)/.test(name) ? "java" : /^node(?:@|$)/.test(name) ? "node"
-          : /^go(?:@|$)/.test(name) ? "go" : /^rust(?:@|$)/.test(name) ? "rust"
-          : /^python(?:@|$)/.test(name) ? "python" : undefined;
-        if (kind) {
-          const locations = path.basename(path.dirname(formula)) === "Cellar" ? await children(formula) : [formula];
-          for (const location of locations) {
-            add(kind, location, "Homebrew");
-            if (kind === "java") add(kind, path.join(location, "libexec", "openjdk.jdk", "Contents", "Home"), "Homebrew");
-            if (kind === "go") add(kind, path.join(location, "libexec"), "Homebrew");
-            if (kind === "python") add(kind, path.join(location, "libexec", "bin"), "Homebrew");
-          }
+    const brewPrefixes = [...new Set([env.HOMEBREW_PREFIX, "/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew"].filter(Boolean) as string[])];
+    await Promise.all(brewPrefixes.map(async (prefix) => {
+      const [optFormulas, cellarFormulas] = await Promise.all([
+        children(path.join(prefix, "opt")),
+        children(path.join(prefix, "Cellar")),
+      ]);
+      const matched: Array<{ formula: string; kind: ToolchainKind; isCellar: boolean }> = [];
+      for (const [list, isCellar] of [[optFormulas, false], [cellarFormulas, true]] as const) {
+        for (const formula of list) {
+          const name = path.basename(formula);
+          const kind = /^(openjdk|temurin)/.test(name) ? "java" : /^node(?:@|$)/.test(name) ? "node"
+            : /^go(?:@|$)/.test(name) ? "go" : /^rust(?:@|$)/.test(name) ? "rust"
+            : /^python(?:@|$)/.test(name) ? "python" : undefined;
+          if (kind) matched.push({ formula, kind, isCellar });
         }
       }
-    }
+      await Promise.all(matched.map(async ({ formula, kind, isCellar }) => {
+        const locations = isCellar ? await children(formula) : [formula];
+        for (const location of locations) {
+          add(kind, location, "Homebrew");
+          if (kind === "java") add(kind, path.join(location, "libexec", "openjdk.jdk", "Contents", "Home"), "Homebrew");
+          if (kind === "go") add(kind, path.join(location, "libexec"), "Homebrew");
+          if (kind === "python") add(kind, path.join(location, "libexec", "bin"), "Homebrew");
+        }
+      }));
+    }));
     await Promise.all([
       installations("java", "/Library/Java/JavaVirtualMachines", "JDK"),
       installations("java", "/usr/lib/jvm", "JDK"),
@@ -295,7 +363,7 @@ export async function scanToolchains(saved: ToolchainPaths = {}, options: ScanOp
           ...(candidate.kind === "java" ? { javaHome: path.dirname(path.dirname(executable)) } : {}),
         };
         found.set(key, item);
-        try { item.version = await probeToolchain(candidate.kind, executable); }
+        try { item.version = await probeResolvedExecutable(candidate.kind, executable); }
         catch (error) { item.error = (error as Error).message; }
       } catch (error) {
         if (candidate.sources.includes("自定义")) found.set(`${candidate.kind}:${candidate.path}`, {
