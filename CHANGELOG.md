@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.10
+
+### 性能
+
+- 接口路由检索：消除 JVM / Rust 解析器的 O(N²) 后缀切片，注释剥离改为分块处理，常量按 key 惰性解析；路由结果缓存、文件增量刷新，修正文件监听重排时 QuickPick 忙碌态的竞争
+- Git 子系统：Blame 改用紧凑 `--porcelain` 并按 SHA 缓存；分支装饰使用有界 LRU，多仓库共享监听并支持 AbortSignal 取消；GitContentProvider 增加字节预算 LRU 与并发读取去重；Myers diff 行 ID 驻留；仓库发现与回滚文件删除并行化；Commit 页面销毁时暂停监听
+- Webview 与 UI：修正 Git Log 虚拟列表的 DOM 复用；DebugPanel 控制台日志与状态刷新解耦（pendingBatch / 字节上限、Console 标签页惰性渲染）；BuildView 改为轻量状态更新；ConfigPanel 关闭 `retainContextWhenHidden` 并去除重复的状态 / 工具链渲染；RunWidget 与 ConfigPanel 菜单惰性渲染
+- 启动与工具链：推迟启动自动发现；大 `workspace.xml` 中切片读取 RunManager；工具链路径缺失时快速失败；先读 `JAVA_HOME` / release 再启动 java；Rust / Homebrew / SDK 探测并行并带负结果缓存；优化 discovery / copyReference / buildModel 热循环
+
+### 测试
+
+- 新增工具链兼容与性能测试（`test/ideaCompatAndPerf.test.ts`），以及路由检索、Git 读取、Blame、虚拟列表等优化项的回归测试（`tests/optimization.test.cjs`）
+
 ## 1.0.9
 
 ### 新增
