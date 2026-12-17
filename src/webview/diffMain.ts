@@ -7,8 +7,23 @@ import 'monaco-editor/esm/vs/editor/contrib/bracketMatching/browser/bracketMatch
 import 'monaco-editor/esm/vs/editor/browser/coreCommands.js';
 import 'monaco-editor/esm/vs/basic-languages/monaco.contribution.js';
 import 'monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon.css';
-import type { DiffChange, DiffWorkerRequest, DiffWorkerResult, IdeaDiffData, IdeaDiffFromWebview, IdeaDiffToWebview } from '../diffTypes';
-import { adjacentChangeIndex, changeAtLine, mapDiffLine, visibleDiffChanges } from './diffLayout';
+import type {
+  DiffChange,
+  DiffInlineChange,
+  DiffWorkerRequest,
+  DiffWorkerResult,
+  IdeaDiffData,
+  IdeaDiffFromWebview,
+  IdeaDiffToWebview,
+} from '../diffTypes';
+import {
+  adjacentChangeIndex,
+  changeAtLine,
+  countDiffStats,
+  diffChangeKind,
+  mapDiffLine,
+  visibleDiffChanges,
+} from './diffLayout';
 
 declare function acquireVsCodeApi(): {
   postMessage(message: IdeaDiffFromWebview): void;
@@ -33,6 +48,7 @@ const script = element<HTMLScriptElement>('diff-script');
 const workerUrls = new Map<string, Promise<string>>();
 const activeWorkers = new Set<Worker>();
 let closed = false;
+
 async function localWorker(kind: 'diff' | 'editor'): Promise<Worker> {
   let url = workerUrls.get(kind);
   if (!url) {
@@ -49,6 +65,7 @@ async function localWorker(kind: 'diff' | 'editor'): Promise<Worker> {
   activeWorkers.add(worker);
   return worker;
 }
+
 (globalThis as typeof globalThis & { MonacoEnvironment: monaco.Environment }).MonacoEnvironment = {
   getWorker: () => localWorker('editor'),
 };
@@ -56,6 +73,7 @@ async function localWorker(kind: 'diff' | 'editor'): Promise<Worker> {
 const state: PersistedState = vscode.getState() ?? { sync: true, ignoreWhitespace: false, views: {} };
 let data: IdeaDiffData | undefined;
 let changes: DiffChange[] = [];
+let inlineChanges: DiffInlineChange[] = [];
 let selected = -1;
 let lastSide: 'original' | 'modified' = 'modified';
 let diffWorker: Worker | undefined;
@@ -70,22 +88,80 @@ let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 let persistTimer: ReturnType<typeof setTimeout> | undefined;
 let leftModel: monaco.editor.ITextModel | undefined;
 let rightModel: monaco.editor.ITextModel | undefined;
-const options: monaco.editor.IStandaloneEditorConstructionOptions = {
-  readOnly: true, domReadOnly: true, automaticLayout: false, minimap: { enabled: false },
-  scrollBeyondLastLine: true, smoothScrolling: false, wordWrap: 'off', folding: false,
-  glyphMargin: false, lineNumbers: 'on', lineNumbersMinChars: 3, renderLineHighlight: 'line',
-  renderValidationDecorations: 'off', occurrencesHighlight: 'off', selectionHighlight: true,
-  contextmenu: true, fixedOverflowWidgets: true, links: false, padding: { top: 8, bottom: 8 },
-  scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10, useShadows: false },
-  overviewRulerLanes: 1, hideCursorInOverviewRuler: true, stickyScroll: { enabled: false },
+let currentGutterWidth = 40;
+
+const baseOptions: monaco.editor.IStandaloneEditorConstructionOptions = {
+  readOnly: true,
+  domReadOnly: true,
+  automaticLayout: false,
+  minimap: { enabled: false },
+  scrollBeyondLastLine: true,
+  smoothScrolling: false,
+  wordWrap: 'off',
+  folding: false,
+  glyphMargin: false,
+  lineNumbers: 'off',
+  lineNumbersMinChars: 0,
+  lineDecorationsWidth: 12,
+  renderLineHighlight: 'line',
+  renderValidationDecorations: 'off',
+  occurrencesHighlight: 'off',
+  selectionHighlight: true,
+  contextmenu: true,
+  fixedOverflowWidgets: true,
+  links: false,
+  padding: { top: 8, bottom: 8 },
+  hideCursorInOverviewRuler: true,
+  overviewRulerBorder: false,
+  stickyScroll: { enabled: false },
 };
-const original = monaco.editor.create(element('original'), options);
-const modified = monaco.editor.create(element('modified'), options);
+
+const original = monaco.editor.create(element('original'), {
+  ...baseOptions,
+  overviewRulerLanes: 0,
+  scrollbar: { vertical: 'hidden', verticalScrollbarSize: 0, horizontalScrollbarSize: 8, useShadows: false },
+});
+const modified = monaco.editor.create(element('modified'), {
+  ...baseOptions,
+  lineDecorationsWidth: 14,
+  overviewRulerLanes: 1,
+  scrollbar: { vertical: 'auto', verticalScrollbarSize: 10, horizontalScrollbarSize: 8, useShadows: false },
+});
+
 const leftDecorations = original.createDecorationsCollection();
 const rightDecorations = modified.createDecorationsCollection();
+const leftSelectedDecorations = original.createDecorationsCollection();
+const rightSelectedDecorations = modified.createDecorationsCollection();
+
+const leftGutterEl = element('left-gutter');
+const rightGutterEl = element('right-gutter');
+const leftGutterHunks = leftGutterEl.querySelector('.gutter-hunks') as HTMLElement;
+const leftGutterLines = leftGutterEl.querySelector('.gutter-lines') as HTMLElement;
+const rightGutterHunks = rightGutterEl.querySelector('.gutter-hunks') as HTMLElement;
+const rightGutterLines = rightGutterEl.querySelector('.gutter-lines') as HTMLElement;
+const bridgeEl = element('bridge');
+const connectionsSvg = document.getElementById('connections')! as unknown as SVGSVGElement;
+const leftRulerEl = element('left-ruler');
+const leftRulerCanvas = element<HTMLCanvasElement>('left-ruler-canvas');
+const leftRulerThumb = element('left-ruler-thumb');
+
+const leftHunkPool: HTMLDivElement[] = [];
+const rightHunkPool: HTMLDivElement[] = [];
+const leftLinePool: HTMLDivElement[] = [];
+const rightLinePool: HTMLDivElement[] = [];
 
 /** 扩展侧下发的当前 VS Code 主题语法配色；为空时回退到 Monaco 内置主题的 token 颜色。 */
 let themeRules: monaco.editor.ITokenThemeRule[] = [];
+
+function rulerColors(): { inserted: string; deleted: string; changed: string } {
+  const style = getComputedStyle(document.body);
+  const read = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
+  return {
+    inserted: read('--diff-insert-ruler', '#54ad74'),
+    deleted: read('--diff-delete-ruler', '#848f9e'),
+    changed: read('--diff-change-ruler', '#5e9be2'),
+  };
+}
 
 function applyTheme(): void {
   const style = getComputedStyle(document.body);
@@ -93,7 +169,9 @@ function applyTheme(): void {
   const light = document.body.classList.contains('vscode-light') || document.body.classList.contains('vscode-high-contrast-light');
   const highContrast = document.body.classList.contains('vscode-high-contrast');
   monaco.editor.defineTheme('idea-vscode', {
-    base: highContrast ? 'hc-black' : document.body.classList.contains('vscode-high-contrast-light') ? 'hc-light' : light ? 'vs' : 'vs-dark', inherit: true, rules: themeRules,
+    base: highContrast ? 'hc-black' : document.body.classList.contains('vscode-high-contrast-light') ? 'hc-light' : light ? 'vs' : 'vs-dark',
+    inherit: true,
+    rules: themeRules,
     colors: {
       'editor.background': color('editor-background', light ? '#ffffff' : '#1e1e1e'),
       'editor.foreground': color('editor-foreground', light ? '#333333' : '#d4d4d4'),
@@ -103,17 +181,21 @@ function applyTheme(): void {
       'editor.inactiveSelectionBackground': color('editor-inactiveSelectionBackground', light ? '#e5ebf1' : '#3a3d41'),
       'editorCursor.foreground': color('editorCursor-foreground', light ? '#000000' : '#ffffff'),
       'editor.lineHighlightBackground': color('editor-lineHighlightBackground', '#00000000'),
-      'editor.lineHighlightBorder': color('editor-lineHighlightBorder', '#00000000'),
+      'editor.lineHighlightBorder': '#00000000',
       'editorWidget.background': color('editorWidget-background', light ? '#f3f3f3' : '#252526'),
       'editorWidget.border': color('editorWidget-border', '#454545'),
       'editor.findMatchBackground': color('editor-findMatchBackground', '#515c6a'),
-      'scrollbarSlider.background': color('scrollbarSlider-background', '#79797966'),
-      'scrollbarSlider.hoverBackground': color('scrollbarSlider-hoverBackground', '#646464b3'),
+      'scrollbarSlider.background': color('scrollbarSlider-background', '#79797944'),
+      'scrollbarSlider.hoverBackground': color('scrollbarSlider-hoverBackground', '#64646488'),
       'scrollbarSlider.activeBackground': color('scrollbarSlider-activeBackground', '#bfbfbf66'),
       'editorOverviewRuler.border': '#00000000',
     },
   });
   monaco.editor.setTheme('idea-vscode');
+  if (changes.length) {
+    decorate();
+    drawLeftRuler();
+  }
   scheduleDraw();
 }
 applyTheme();
@@ -149,92 +231,422 @@ function syncScroll(source: monaco.editor.IStandaloneCodeEditor, target: monaco.
   target.setScrollTop(Math.max(0, targetTop), monaco.editor.ScrollType.Immediate);
   syncing = false;
 }
+
 original.onDidScrollChange(event => {
   if (event.scrollTopChanged) syncScroll(original, modified, true);
-  scheduleDraw(); persist();
+  scheduleDraw();
+  persist();
 });
 modified.onDidScrollChange(event => {
   if (event.scrollTopChanged) syncScroll(modified, original, false);
-  scheduleDraw(); persist();
+  scheduleDraw();
+  persist();
 });
-original.onDidFocusEditorText(() => { lastSide = 'original'; });
-modified.onDidFocusEditorText(() => { lastSide = 'modified'; });
+original.onDidFocusEditorText(() => { lastSide = 'original'; scheduleDraw(); });
+modified.onDidFocusEditorText(() => { lastSide = 'modified'; scheduleDraw(); });
 for (const [editor, side] of [[original, 'original'], [modified, 'modified']] as const) {
   editor.onDidChangeCursorPosition(event => {
-    if (loading || syncing || event.source === 'api' || !editor.hasTextFocus()) return;
-    const line = event.position.lineNumber - 1;
-    const index = changeAtLine(changes, line, side === 'original');
-    if (index !== selected) { selected = index; updateCounter(); scheduleDraw(); }
-    persist();
+    if (loading || syncing) return;
+    if (event.source !== 'api' && editor.hasTextFocus()) {
+      const line = event.position.lineNumber - 1;
+      const index = changeAtLine(changes, line, side === 'original');
+      if (index !== selected) {
+        selected = index;
+        decorateSelected();
+        updateCounter();
+      }
+      persist();
+    }
+    scheduleDraw();
   });
+}
+
+function updateGutterMetrics(): boolean {
+  const fontInfo = original.getOption(monaco.editor.EditorOption.fontInfo);
+  const lineHeight = original.getOption(monaco.editor.EditorOption.lineHeight);
+  const maxLines = Math.max(leftModel?.getLineCount() ?? 1, rightModel?.getLineCount() ?? 1, 1);
+  const digits = Math.max(2, String(maxLines).length);
+  const charWidth = fontInfo.typicalHalfwidthCharacterWidth || Math.max(7, fontInfo.fontSize * 0.6);
+  const nextWidth = Math.max(36, Math.ceil(digits * charWidth + 18));
+  const gutterFontSize = Math.max(10, Math.round(fontInfo.fontSize * 0.92));
+
+  for (const gutter of [leftGutterEl, rightGutterEl]) {
+    gutter.style.fontFamily = fontInfo.fontFamily;
+    gutter.style.fontSize = `${gutterFontSize}px`;
+    gutter.style.lineHeight = `${lineHeight}px`;
+  }
+  if (nextWidth !== currentGutterWidth) {
+    currentGutterWidth = nextWidth;
+    document.documentElement.style.setProperty('--gutter-width', `${nextWidth}px`);
+    return true;
+  }
+  return false;
+}
+
+function syncPoolCount(container: HTMLElement, pool: HTMLDivElement[], count: number, className: string): void {
+  while (pool.length < count) {
+    const node = document.createElement('div');
+    node.className = className;
+    container.appendChild(node);
+    pool.push(node);
+  }
+  for (let i = 0; i < pool.length; i++) {
+    pool[i].style.display = i < count ? '' : 'none';
+  }
+}
+
+function renderGutterSide(
+  editor: monaco.editor.IStandaloneCodeEditor,
+  model: monaco.editor.ITextModel | undefined,
+  isOriginal: boolean,
+  visible: readonly number[],
+  hunksContainer: HTMLElement,
+  hunkPool: HTMLDivElement[],
+  linesContainer: HTMLElement,
+  linePool: HTMLDivElement[],
+  height: number,
+): void {
+  if (!model) {
+    syncPoolCount(hunksContainer, hunkPool, 0, 'gutter-hunk');
+    syncPoolCount(linesContainer, linePool, 0, 'gutter-line');
+    return;
+  }
+  const scrollTop = editor.getScrollTop();
+  const topOffset = editor.getTopForLineNumber(1);
+  const lineHeight = editor.getOption(monaco.editor.EditorOption.lineHeight);
+  const lineCount = model.getLineCount();
+
+  syncPoolCount(hunksContainer, hunkPool, visible.length, 'gutter-hunk');
+  for (let i = 0; i < visible.length; i++) {
+    const index = visible[i];
+    const change = changes[index];
+    const start = isOriginal ? change.originalStart : change.modifiedStart;
+    const end = isOriginal ? change.originalEnd : change.modifiedEnd;
+    const kind = diffChangeKind(change);
+    const isSel = index === selected;
+    const node = hunkPool[i];
+    if (start === end) {
+      const y = topOffset + start * lineHeight - scrollTop;
+      const atEnd = start >= lineCount;
+      node.className = `gutter-anchor ${kind}${isSel ? ' selected' : ''}`;
+      node.style.top = `${Math.round(atEnd ? y - 1 : y)}px`;
+      node.style.height = '1px';
+    } else {
+      const yTop = topOffset + start * lineHeight - scrollTop;
+      const yBot = topOffset + end * lineHeight - scrollTop;
+      node.className = `gutter-hunk ${kind}${isSel ? ' selected' : ''}`;
+      node.style.top = `${Math.round(yTop)}px`;
+      node.style.height = `${Math.max(1, Math.round(yBot - yTop))}px`;
+    }
+  }
+
+  const firstLine = Math.max(0, Math.floor((scrollTop - topOffset) / lineHeight));
+  const lastLine = Math.min(lineCount - 1, Math.ceil((scrollTop + height - topOffset) / lineHeight));
+  const count = lastLine >= firstLine ? lastLine - firstLine + 1 : 0;
+  const activeLine = editor.getPosition()?.lineNumber ?? -1;
+
+  syncPoolCount(linesContainer, linePool, count, 'gutter-line');
+  for (let i = 0; i < count; i++) {
+    const line = firstLine + i;
+    const lineNumber = line + 1;
+    const node = linePool[i];
+    const y = topOffset + line * lineHeight - scrollTop;
+    node.textContent = String(lineNumber);
+    node.style.height = `${lineHeight}px`;
+    node.style.lineHeight = `${lineHeight}px`;
+    node.style.transform = `translateY(${Math.round(y)}px)`;
+    node.classList.toggle('active', lineNumber === activeLine);
+  }
+}
+
+function drawLeftRuler(): void {
+  const width = leftRulerEl.clientWidth;
+  const height = leftRulerEl.clientHeight;
+  if (!width || !height) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  leftRulerCanvas.width = Math.round(width * dpr);
+  leftRulerCanvas.height = Math.round(height * dpr);
+  const ctx = leftRulerCanvas.getContext('2d');
+  if (!ctx) return;
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, width, height);
+  if (!leftModel || !changes.length) return;
+
+  const totalLines = Math.max(1, leftModel.getLineCount());
+  const palette = rulerColors();
+  for (const change of changes) {
+    const kind = diffChangeKind(change);
+    ctx.fillStyle = palette[kind];
+    const startRatio = change.originalStart / totalLines;
+    const endRatio = change.originalEnd / totalLines;
+    const y = Math.floor(startRatio * height);
+    const rawH = Math.ceil((endRatio - startRatio) * height);
+    const h = change.originalStart === change.originalEnd ? 2 : Math.max(3, rawH);
+    ctx.fillRect(1, Math.min(height - h, Math.max(0, y)), Math.max(2, width - 2), h);
+  }
+}
+
+function updateLeftThumb(): void {
+  const height = leftRulerEl.clientHeight;
+  if (!height) return;
+  const scrollHeight = Math.max(1, original.getScrollHeight());
+  const layoutHeight = original.getLayoutInfo().height;
+  if (scrollHeight <= layoutHeight + 1) {
+    leftRulerThumb.style.height = '0px';
+    return;
+  }
+  const scrollTop = original.getScrollTop();
+  const thumbH = Math.max(22, Math.round((layoutHeight / scrollHeight) * height));
+  const maxTravel = Math.max(1, height - thumbH);
+  const maxScroll = Math.max(1, scrollHeight - layoutHeight);
+  const thumbY = Math.round((scrollTop / maxScroll) * maxTravel);
+  leftRulerThumb.style.height = `${thumbH}px`;
+  leftRulerThumb.style.transform = `translateY(${thumbY}px)`;
 }
 
 function scheduleDraw(): void {
-  if (!frame) frame = requestAnimationFrame(drawConnections);
+  if (!frame) frame = requestAnimationFrame(drawFrame);
 }
-function drawConnections(): void {
+
+function drawFrame(): void {
   frame = 0;
-  const svg = document.getElementById('connections')! as unknown as SVGSVGElement;
-  const width = element('bridge').clientWidth;
-  const height = element('bridge').clientHeight;
-  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  const width = bridgeEl.clientWidth;
+  const height = bridgeEl.clientHeight;
+  connectionsSvg.setAttribute('viewBox', `0 0 ${width} ${height}`);
   const leftTop = original.getScrollTop();
   const rightTop = modified.getScrollTop();
-  const visible = visibleDiffChanges(changes,
-    lineAt(original, leftTop) - 1, lineAt(original, leftTop + height) + 1,
-    lineAt(modified, rightTop) - 1, lineAt(modified, rightTop + height) + 1);
+  const visible = visibleDiffChanges(
+    changes,
+    lineAt(original, leftTop) - 1,
+    lineAt(original, leftTop + height) + 1,
+    lineAt(modified, rightTop) - 1,
+    lineAt(modified, rightTop + height) + 1,
+  );
+
+  renderGutterSide(original, leftModel, true, visible, leftGutterHunks, leftHunkPool, leftGutterLines, leftLinePool, height);
+  renderGutterSide(modified, rightModel, false, visible, rightGutterHunks, rightHunkPool, rightGutterLines, rightLinePool, height);
+  updateLeftThumb();
+
+  const leftLineCount = leftModel?.getLineCount() ?? 1;
+  const rightLineCount = rightModel?.getLineCount() ?? 1;
+  const bound = (value: number) => Math.max(-height, Math.min(2 * height, value));
+  const cx1 = width * 0.46;
+  const cx2 = width * 0.54;
   const fragment = document.createDocumentFragment();
+
   for (const index of visible) {
     const change = changes[index];
-    // 超出屏幕的坐标裁到有限范围，保持 SVG 的数字稳定且避免巨型路径。
-    const bound = (value: number) => Math.max(-height, Math.min(2 * height, value));
-    const a = bound(topAt(original, change.originalStart) - leftTop);
-    const b = bound(topAt(original, change.originalEnd) - leftTop);
-    const c = bound(topAt(modified, change.modifiedStart) - rightTop);
-    const d = bound(topAt(modified, change.modifiedEnd) - rightTop);
-    const kind = change.originalStart === change.originalEnd ? 'inserted'
-      : change.modifiedStart === change.modifiedEnd ? 'deleted' : 'changed';
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', `M0 ${a} C${width / 2} ${a} ${width / 2} ${c} ${width} ${c} L${width} ${d} C${width / 2} ${d} ${width / 2} ${b} 0 ${b} Z`);
-    path.setAttribute('class', `${kind}${index === selected ? ' selected' : ''}`);
-    fragment.appendChild(path);
+    const a = bound(Math.round(topAt(original, change.originalStart) - leftTop));
+    const b = bound(Math.round(topAt(original, change.originalEnd) - leftTop));
+    const c = bound(Math.round(topAt(modified, change.modifiedStart) - rightTop));
+    const d = bound(Math.round(topAt(modified, change.modifiedEnd) - rightTop));
+    const leftEmpty = change.originalStart === change.originalEnd;
+    const rightEmpty = change.modifiedStart === change.modifiedEnd;
+    const leftAtEnd = leftEmpty && change.originalStart >= leftLineCount;
+    const rightAtEnd = rightEmpty && change.modifiedStart >= rightLineCount;
+
+    const aTop = leftEmpty ? (leftAtEnd ? a - 0.5 : a + 0.5) : a + 0.5;
+    const bBot = leftEmpty ? aTop : b - 0.5;
+    const cTop = rightEmpty ? (rightAtEnd ? c - 0.5 : c + 0.5) : c + 0.5;
+    const dBot = rightEmpty ? cTop : d - 0.5;
+
+    const kind = diffChangeKind(change);
+    const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+    group.setAttribute('class', `diff-link ${kind}${index === selected ? ' selected' : ''}`);
+    group.dataset.index = String(index);
+
+    if (b > a || d > c) {
+      const ribbon = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      ribbon.setAttribute('class', 'diff-ribbon');
+      ribbon.setAttribute('d', `M0 ${a} C${cx1} ${a} ${cx2} ${c} ${width} ${c} L${width} ${d} C${cx2} ${d} ${cx1} ${b} 0 ${b} Z`);
+      group.appendChild(ribbon);
+    }
+
+    const topCurve = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    topCurve.setAttribute('class', 'diff-curve');
+    topCurve.setAttribute('d', `M0 ${aTop} C${cx1} ${aTop} ${cx2} ${cTop} ${width} ${cTop}`);
+    group.appendChild(topCurve);
+
+    if (!leftEmpty || !rightEmpty) {
+      const bottomCurve = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      bottomCurve.setAttribute('class', 'diff-curve');
+      bottomCurve.setAttribute('d', `M0 ${bBot} C${cx1} ${bBot} ${cx2} ${dBot} ${width} ${dBot}`);
+      group.appendChild(bottomCurve);
+    }
+
+    fragment.appendChild(group);
   }
-  svg.replaceChildren(fragment);
+  connectionsSvg.replaceChildren(fragment);
+}
+
+function buildHunkDecorations(
+  change: DiffChange,
+  model: monaco.editor.ITextModel,
+  isOriginal: boolean,
+  isSelected: boolean,
+  palette?: { inserted: string; deleted: string; changed: string },
+): monaco.editor.IModelDeltaDecoration[] {
+  const start = isOriginal ? change.originalStart : change.modifiedStart;
+  const end = isOriginal ? change.originalEnd : change.modifiedEnd;
+  const lineCount = model.getLineCount();
+  const kind = diffChangeKind(change);
+  const sel = isSelected ? ' selected' : '';
+  const overviewRuler = !isOriginal && palette
+    ? { color: palette[kind], position: monaco.editor.OverviewRulerLane.Full }
+    : undefined;
+  const stickiness = monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges;
+
+  if (start === end) {
+    const line = Math.max(1, Math.min(lineCount, start + 1));
+    const atEnd = start >= lineCount;
+    return [{
+      range: new monaco.Range(line, 1, line, 1),
+      options: {
+        isWholeLine: true,
+        className: `diff-anchor ${kind}${atEnd ? ' at-end' : ''}${sel}`,
+        overviewRuler,
+        stickiness,
+      },
+    }];
+  }
+
+  const startLine = Math.max(1, Math.min(lineCount, start + 1));
+  const endLine = Math.max(startLine, Math.min(lineCount, end));
+  const result: monaco.editor.IModelDeltaDecoration[] = [{
+    range: new monaco.Range(startLine, 1, endLine, 1),
+    options: {
+      isWholeLine: true,
+      className: `diff-block ${kind}${sel}`,
+      overviewRuler,
+      stickiness,
+    },
+  }];
+
+  if (startLine === endLine) {
+    result.push({
+      range: new monaco.Range(startLine, 1, startLine, 1),
+      options: { isWholeLine: true, className: `diff-edge-both ${kind}${sel}`, stickiness },
+    });
+  } else {
+    result.push(
+      {
+        range: new monaco.Range(startLine, 1, startLine, 1),
+        options: { isWholeLine: true, className: `diff-edge-top ${kind}${sel}`, stickiness },
+      },
+      {
+        range: new monaco.Range(endLine, 1, endLine, 1),
+        options: { isWholeLine: true, className: `diff-edge-bottom ${kind}${sel}`, stickiness },
+      },
+    );
+  }
+  return result;
 }
 
 function decorate(): void {
-  const forSide = (isOriginal: boolean): monaco.editor.IModelDeltaDecoration[] => changes.map(change => {
-    const start = isOriginal ? change.originalStart : change.modifiedStart;
-    const end = isOriginal ? change.originalEnd : change.modifiedEnd;
+  if (!leftModel || !rightModel) return;
+  const palette = rulerColors();
+  const stickiness = monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges;
+
+  const forSide = (isOriginal: boolean): monaco.editor.IModelDeltaDecoration[] => {
     const model = isOriginal ? leftModel! : rightModel!;
-    const line = Math.min(model.getLineCount(), start + 1);
-    const empty = start === end;
-    const kind = change.originalStart === change.originalEnd ? 'inserted'
-      : change.modifiedStart === change.modifiedEnd ? 'deleted' : 'changed';
-    return {
-      range: new monaco.Range(line, 1, empty ? line : Math.min(model.getLineCount(), end), 1),
-      options: {
-        isWholeLine: true, className: empty ? `diff-anchor ${kind}${start >= model.getLineCount() ? ' at-end' : ''}` : `diff-block ${kind}`,
-        linesDecorationsClassName: `diff-gutter ${kind}`,
-        overviewRuler: { color: kind === 'inserted' ? '#73c991' : kind === 'deleted' ? '#f14c4c' : '#569cd6', position: monaco.editor.OverviewRulerLane.Full },
-        stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
-      },
-    };
-  });
+    const lineCount = model.getLineCount();
+    const list: monaco.editor.IModelDeltaDecoration[] = [];
+    for (const change of changes) {
+      list.push(...buildHunkDecorations(change, model, isOriginal, false, palette));
+    }
+    for (const item of inlineChanges) {
+      const spans = isOriginal ? item.original : item.modified;
+      for (const span of spans) {
+        const lineNumber = span.line + 1;
+        if (lineNumber < 1 || lineNumber > lineCount) continue;
+        const maxCol = model.getLineMaxColumn(lineNumber);
+        const startCol = Math.max(1, Math.min(maxCol, span.startColumn + 1));
+        const endCol = Math.max(startCol, Math.min(maxCol, span.endColumn + 1));
+        if (endCol > startCol) {
+          list.push({
+            range: new monaco.Range(lineNumber, startCol, lineNumber, endCol),
+            options: { inlineClassName: 'diff-inline changed', stickiness },
+          });
+        }
+      }
+    }
+    return list;
+  };
+
   leftDecorations.set(forSide(true));
   rightDecorations.set(forSide(false));
+  decorateSelected();
+}
+
+function decorateSelected(): void {
+  if (!leftModel || !rightModel || selected < 0 || selected >= changes.length) {
+    leftSelectedDecorations.clear();
+    rightSelectedDecorations.clear();
+    return;
+  }
+  const change = changes[selected];
+  leftSelectedDecorations.set(buildHunkDecorations(change, leftModel, true, true));
+  rightSelectedDecorations.set(buildHunkDecorations(change, rightModel, false, true));
+}
+
+function setFileName(filePath: string): void {
+  const slash = filePath.lastIndexOf('/');
+  const dir = slash >= 0 ? filePath.slice(0, slash + 1) : '';
+  const base = slash >= 0 ? filePath.slice(slash + 1) : filePath;
+  element('file-dir').textContent = dir;
+  element('file-base').textContent = base;
+  element('file-name').title = filePath;
+}
+
+function setRevisionHeading(container: HTMLElement, rawLabel: string, filePath: string): void {
+  const badge = document.createElement('span');
+  badge.className = 'rev-badge';
+  badge.textContent = rawLabel.replace(/\s*·\s*只读$/, '');
+  const pathSpan = document.createElement('span');
+  pathSpan.className = 'rev-path';
+  pathSpan.textContent = filePath;
+  container.replaceChildren(badge, pathSpan);
+  container.title = `${rawLabel} — ${filePath}`;
+}
+
+function updateStats(): void {
+  const statsEl = element('diff-stats');
+  if (!changes.length) {
+    statsEl.replaceChildren();
+    return;
+  }
+  const { added, deleted } = countDiffStats(changes);
+  const nodes: HTMLElement[] = [];
+  if (added > 0) {
+    const addSpan = document.createElement('span');
+    addSpan.className = 'stat-add';
+    addSpan.textContent = `+${added}`;
+    nodes.push(addSpan);
+  }
+  if (deleted > 0) {
+    const delSpan = document.createElement('span');
+    delSpan.className = 'stat-del';
+    delSpan.textContent = `-${deleted}`;
+    nodes.push(delSpan);
+  }
+  statsEl.replaceChildren(...nodes);
 }
 
 function updateCounter(): void {
   element('counter').textContent = data
-    ? `${data.index + 1}/${data.total} 文件 · ${changes.length ? Math.max(0, selected + 1) : 0}/${changes.length} 更改` : '';
+    ? `${data.index + 1}/${data.total} 文件 · ${changes.length ? Math.max(0, selected + 1) : 0}/${changes.length} 更改`
+    : '';
 }
+
 function reveal(index: number): void {
   if (!changes.length) return;
   const targetIndex = Math.max(0, Math.min(changes.length - 1, index));
   const change = changes[targetIndex];
   syncing = true;
-  for (const [editor, start, end] of [[original, change.originalStart, change.originalEnd], [modified, change.modifiedStart, change.modifiedEnd]] as const) {
+  for (const [editor, start, end] of [
+    [original, change.originalStart, change.originalEnd],
+    [modified, change.modifiedStart, change.modifiedEnd],
+  ] as const) {
     const line = Math.min(editor.getModel()!.getLineCount(), start + 1);
     const blockHeight = Math.max(1, end - start) * editor.getOption(monaco.editor.EditorOption.lineHeight);
     const offset = Math.max(24, (editor.getLayoutInfo().height - Math.min(blockHeight, editor.getLayoutInfo().height / 2)) / 2);
@@ -243,9 +655,13 @@ function reveal(index: number): void {
   }
   syncing = false;
   selected = targetIndex;
-  updateCounter(); scheduleDraw(); persist();
+  decorateSelected();
+  updateCounter();
+  scheduleDraw();
+  persist();
   vscode.postMessage({ type: 'position', id: requestId, selected });
 }
+
 function navigate(delta: -1 | 1): void {
   if (!data || loading || awaitingAdjacent) return;
   const line = (lastSide === 'original' ? original : modified).getPosition()!.lineNumber - 1;
@@ -279,23 +695,36 @@ async function calculate(edge?: 'first' | 'last'): Promise<void> {
       element('loading').hidden = true;
       if (event.data.error) { showNotice(event.data.error); return; }
       changes = event.data.changes;
+      inlineChanges = event.data.inline ?? [];
       decorate();
+      drawLeftRuler();
+      updateStats();
       const revealEdge = pendingEdge ?? edge;
       pendingEdge = undefined;
       if (!revealEdge && saved) {
         syncing = true;
-        original.restoreViewState(saved.original); modified.restoreViewState(saved.modified);
+        original.restoreViewState(saved.original);
+        modified.restoreViewState(saved.modified);
         syncing = false;
         selected = Math.max(-1, Math.min(saved.selected, changes.length - 1));
-      } else reveal(revealEdge === 'last' ? changes.length - 1 : 0);
+        decorateSelected();
+      } else {
+        reveal(revealEdge === 'last' ? changes.length - 1 : 0);
+      }
       loading = false;
       awaitingAdjacent = false;
-      updateCounter(); scheduleDraw();
+      updateCounter();
+      scheduleDraw();
       persist();
       if (!changes.length) showNotice(state.ignoreWhitespace ? '忽略空白后没有差异。' : '两个版本没有差异。');
       vscode.postMessage({ type: 'rendered', id: current.id, changes: changes.length, selected });
     };
-    const message: DiffWorkerRequest = { id: current.id, original: current.original, modified: current.modified, ignoreWhitespace: state.ignoreWhitespace };
+    const message: DiffWorkerRequest = {
+      id: current.id,
+      original: current.original,
+      modified: current.modified,
+      ignoreWhitespace: state.ignoreWhitespace,
+    };
     worker.postMessage(message);
   } catch (error) {
     if (generation !== computation) return;
@@ -314,10 +743,85 @@ function showNotice(message: string): void {
 }
 
 function layout(): void {
-  original.layout(); modified.layout(); scheduleDraw();
+  updateGutterMetrics();
+  original.layout();
+  modified.layout();
+  drawLeftRuler();
+  scheduleDraw();
 }
+
 const resizeObserver = new ResizeObserver(layout);
 resizeObserver.observe(element('diff-body'));
+
+// 点击中央贝塞尔连线块可直接跳转到对应变更
+connectionsSvg.addEventListener('click', event => {
+  const target = (event.target as Element | null)?.closest('.diff-link') as SVGGElement | null;
+  if (!target?.dataset.index) return;
+  const idx = Number(target.dataset.index);
+  if (Number.isInteger(idx) && idx >= 0 && idx < changes.length) reveal(idx);
+});
+
+// 点击中央行号定位对应行
+function bindGutterInteractions(gutter: HTMLElement, editor: monaco.editor.IStandaloneCodeEditor, side: 'original' | 'modified'): void {
+  gutter.addEventListener('click', event => {
+    const model = editor.getModel();
+    if (!model) return;
+    const rect = gutter.getBoundingClientRect();
+    const y = event.clientY - rect.top + editor.getScrollTop() - editor.getTopForLineNumber(1);
+    const lineHeight = editor.getOption(monaco.editor.EditorOption.lineHeight);
+    const lineNumber = Math.max(1, Math.min(model.getLineCount(), Math.floor(y / lineHeight) + 1));
+    lastSide = side;
+    editor.focus();
+    editor.setPosition({ lineNumber, column: 1 });
+    const idx = changeAtLine(changes, lineNumber - 1, side === 'original');
+    if (idx !== selected) {
+      selected = idx;
+      decorateSelected();
+      updateCounter();
+    }
+    scheduleDraw();
+  });
+  gutter.addEventListener('wheel', event => {
+    event.preventDefault();
+    editor.setScrollTop(Math.max(0, editor.getScrollTop() + event.deltaY), monaco.editor.ScrollType.Immediate);
+  }, { passive: false });
+}
+bindGutterInteractions(leftGutterEl, original, 'original');
+bindGutterInteractions(rightGutterEl, modified, 'modified');
+bridgeEl.addEventListener('wheel', event => {
+  event.preventDefault();
+  const driver = lastSide === 'original' ? original : modified;
+  driver.setScrollTop(Math.max(0, driver.getScrollTop() + event.deltaY), monaco.editor.ScrollType.Immediate);
+}, { passive: false });
+
+// 左侧外缘纤细概览条支持点击与拖拽快速滚动
+let draggingRuler = false;
+function scrubLeftRuler(clientY: number): void {
+  const rect = leftRulerEl.getBoundingClientRect();
+  if (!rect.height) return;
+  const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+  const layoutHeight = original.getLayoutInfo().height;
+  const maxScroll = Math.max(0, original.getScrollHeight() - layoutHeight);
+  original.setScrollTop(Math.round(ratio * maxScroll), monaco.editor.ScrollType.Immediate);
+}
+leftRulerEl.addEventListener('pointerdown', event => {
+  draggingRuler = true;
+  leftRulerEl.classList.add('dragging');
+  leftRulerEl.setPointerCapture(event.pointerId);
+  scrubLeftRuler(event.clientY);
+});
+leftRulerEl.addEventListener('pointermove', event => {
+  if (draggingRuler) scrubLeftRuler(event.clientY);
+});
+const endRulerDrag = (event: PointerEvent) => {
+  if (!draggingRuler) return;
+  draggingRuler = false;
+  leftRulerEl.classList.remove('dragging');
+  if (leftRulerEl.hasPointerCapture(event.pointerId)) leftRulerEl.releasePointerCapture(event.pointerId);
+};
+leftRulerEl.addEventListener('pointerup', endRulerDrag);
+leftRulerEl.addEventListener('pointercancel', endRulerDrag);
+
 element('previous').onclick = () => navigate(-1);
 element('next').onclick = () => navigate(1);
 element('sync').setAttribute('aria-pressed', String(state.sync));
@@ -332,16 +836,26 @@ element('whitespace').onclick = () => {
   if (loading || awaitingAdjacent) return;
   state.ignoreWhitespace = !state.ignoreWhitespace;
   element('whitespace').setAttribute('aria-pressed', String(state.ignoreWhitespace));
-  saveView(); persist(); void calculate();
+  saveView();
+  persist();
+  void calculate();
 };
 element('native').onclick = () => { vscode.postMessage({ type: 'native', id: requestId }); };
 element('source').onclick = () => {
-  if (data && !loading && !awaitingAdjacent) vscode.postMessage({ type: 'source', id: data.id, side: lastSide,
-    line: (lastSide === 'original' ? original : modified).getPosition()!.lineNumber - 1 });
+  if (data && !loading && !awaitingAdjacent) {
+    vscode.postMessage({
+      type: 'source',
+      id: data.id,
+      side: lastSide,
+      line: (lastSide === 'original' ? original : modified).getPosition()!.lineNumber - 1,
+    });
+  }
 };
 document.addEventListener('keydown', event => {
   if (event.key === 'F7' || (event.key === 'F5' && event.altKey)) {
-    event.preventDefault(); event.stopPropagation(); navigate(event.shiftKey ? -1 : 1);
+    event.preventDefault();
+    event.stopPropagation();
+    navigate(event.shiftKey ? -1 : 1);
   }
 }, true);
 
@@ -354,15 +868,24 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       requestId = message.id;
       pendingEdge = undefined;
       awaitingAdjacent = false;
-      saveView(); ++computation;
+      saveView();
+      ++computation;
       if (diffWorker) { diffWorker.terminate(); activeWorkers.delete(diffWorker); diffWorker = undefined; }
-      loading = true; element('loading').hidden = false;
-      leftDecorations.clear(); rightDecorations.clear();
-      changes = []; selected = -1;
+      loading = true;
+      element('loading').hidden = false;
+      leftDecorations.clear();
+      rightDecorations.clear();
+      leftSelectedDecorations.clear();
+      rightSelectedDecorations.clear();
+      changes = [];
+      inlineChanges = [];
+      selected = -1;
       element('counter').textContent = '';
+      element('diff-stats').replaceChildren();
       element('notice').hidden = true;
+      drawLeftRuler();
       scheduleDraw();
-      element('file-name').textContent = message.filePath;
+      setFileName(message.filePath);
       break;
     case 'content': {
       requestId = message.id;
@@ -370,53 +893,77 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       loading = true;
       const isSame = data?.key === message.key;
       data = message;
-      changes = []; selected = -1;
+      changes = [];
+      inlineChanges = [];
+      selected = -1;
       syncing = true;
       if (isSame && leftModel && rightModel) {
         if (leftModel.getValue() !== message.original) leftModel.setValue(message.original);
         if (rightModel.getValue() !== message.modified) rightModel.setValue(message.modified);
       } else {
-        const oldLeft = leftModel; const oldRight = rightModel;
+        const oldLeft = leftModel;
+        const oldRight = rightModel;
         leftModel = monaco.editor.createModel(message.original, message.language);
         rightModel = monaco.editor.createModel(message.modified, message.language);
-        original.setModel(leftModel); modified.setModel(rightModel);
-        oldLeft?.dispose(); oldRight?.dispose();
+        original.setModel(leftModel);
+        modified.setModel(rightModel);
+        oldLeft?.dispose();
+        oldRight?.dispose();
       }
       leftModel.updateOptions({ tabSize: message.settings.tabSize, insertSpaces: message.settings.insertSpaces });
       rightModel.updateOptions({ tabSize: message.settings.tabSize, insertSpaces: message.settings.insertSpaces });
       syncing = false;
-      original.updateOptions(message.settings); modified.updateOptions(message.settings);
-      element('file-name').textContent = message.filePath;
-      element('file-name').title = message.filePath;
-      element('left-title').textContent = `${message.leftLabel}   ${message.filePath}`;
-      element('right-title').textContent = `${message.rightLabel}   ${message.filePath}`;
+      original.updateOptions(message.settings);
+      modified.updateOptions(message.settings);
+      setFileName(message.filePath);
+      setRevisionHeading(element('left-title'), message.leftLabel, message.filePath);
+      setRevisionHeading(element('right-title'), message.rightLabel, message.filePath);
       element('notice').hidden = true;
       layout();
       void calculate(message.edge ?? (state.views[message.key] ? undefined : 'first'));
       break;
     }
     case 'settings':
-      original.updateOptions(message.settings); modified.updateOptions(message.settings);
+      original.updateOptions(message.settings);
+      modified.updateOptions(message.settings);
       leftModel?.updateOptions({ tabSize: message.settings.tabSize, insertSpaces: message.settings.insertSpaces });
       rightModel?.updateOptions({ tabSize: message.settings.tabSize, insertSpaces: message.settings.insertSpaces });
-      layout(); break;
-    case 'navigate': navigate(message.delta); break;
+      layout();
+      break;
+    case 'navigate':
+      navigate(message.delta);
+      break;
     case 'reveal':
       if (loading) pendingEdge = message.edge;
       else reveal(message.edge === 'last' ? changes.length - 1 : 0);
       break;
-    case 'notice': showNotice(message.message); break;
-    case 'theme': themeRules = message.rules; applyTheme(); break;
+    case 'notice':
+      showNotice(message.message);
+      break;
+    case 'theme':
+      themeRules = message.rules;
+      applyTheme();
+      break;
   }
 });
+
 window.addEventListener('pagehide', () => {
-  saveView(); vscode.setState(state);
-  closed = true; ++computation;
-  clearTimeout(persistTimer); clearTimeout(noticeTimer); cancelAnimationFrame(frame);
-  resizeObserver.disconnect(); themeObserver.disconnect();
+  saveView();
+  vscode.setState(state);
+  closed = true;
+  ++computation;
+  clearTimeout(persistTimer);
+  clearTimeout(noticeTimer);
+  cancelAnimationFrame(frame);
+  resizeObserver.disconnect();
+  themeObserver.disconnect();
   for (const worker of activeWorkers) worker.terminate();
   for (const url of workerUrls.values()) void url.then(value => URL.revokeObjectURL(value));
-  original.dispose(); modified.dispose(); leftModel?.dispose(); rightModel?.dispose();
+  original.dispose();
+  modified.dispose();
+  leftModel?.dispose();
+  rightModel?.dispose();
 });
+
 layout();
 vscode.postMessage({ type: 'ready' });

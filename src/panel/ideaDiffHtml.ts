@@ -15,18 +15,37 @@ export function buildIdeaDiffHtml(webview: vscode.Webview, extensionUri: vscode.
 <title>IDEA Diff</title></head><body>
 <div id="diff-app" aria-label="代码差异对比">
   <header class="diff-toolbar" role="toolbar" aria-label="差异操作">
-    <button id="previous" class="icon-button" title="上一个更改 (Shift+F7)" aria-label="上一个更改"><span class="codicon codicon-arrow-up"></span></button>
-    <button id="next" class="icon-button" title="下一个更改 (F7)" aria-label="下一个更改"><span class="codicon codicon-arrow-down"></span></button>
+    <div class="toolbar-group">
+      <button id="previous" class="icon-button" title="上一个更改 (Shift+F7)" aria-label="上一个更改"><span class="codicon codicon-arrow-up"></span></button>
+      <button id="next" class="icon-button" title="下一个更改 (F7)" aria-label="下一个更改"><span class="codicon codicon-arrow-down"></span></button>
+    </div>
     <span class="separator"></span>
-    <button id="sync" class="icon-button" title="同步滚动" aria-label="同步滚动" aria-pressed="true"><span class="codicon codicon-link"></span></button>
-    <button id="whitespace" class="text-button" title="忽略空格与制表符" aria-pressed="false">忽略空白</button>
-    <span id="file-name" class="file-name"></span>
+    <div class="toolbar-group">
+      <button id="sync" class="icon-button" title="同步滚动" aria-label="同步滚动" aria-pressed="true"><span class="codicon codicon-link"></span></button>
+      <button id="whitespace" class="text-button" title="忽略空格与制表符" aria-pressed="false">忽略空白</button>
+    </div>
+    <span id="file-name" class="file-name"><span id="file-dir" class="file-dir"></span><span id="file-base" class="file-base"></span></span>
+    <span id="diff-stats" class="diff-stats" aria-hidden="true"></span>
     <span id="counter" class="counter" role="status" aria-live="polite"></span>
-    <button id="source" class="icon-button" title="在编辑器中打开当前侧" aria-label="在编辑器中打开当前侧"><span class="codicon codicon-go-to-file"></span></button>
-    <button id="native" class="text-button" title="使用 VS Code 原生对比，可编辑工作区文件">原生对比</button>
+    <span class="separator toolbar-end-sep"></span>
+    <div class="toolbar-group">
+      <button id="source" class="icon-button" title="在编辑器中打开当前侧" aria-label="在编辑器中打开当前侧"><span class="codicon codicon-go-to-file"></span></button>
+      <button id="native" class="text-button" title="使用 VS Code 原生对比，可编辑工作区文件">原生对比</button>
+    </div>
   </header>
-  <div class="diff-headings"><div id="left-title" class="revision"></div><div class="bridge-heading"></div><div id="right-title" class="revision"></div></div>
-  <main id="diff-body"><section id="original" aria-label="原始版本"></section><div id="bridge" aria-hidden="true"><svg id="connections" xmlns="http://www.w3.org/2000/svg"></svg></div><section id="modified" aria-label="修改后版本"></section></main>
+  <div class="diff-headings">
+    <div id="left-title" class="revision"></div>
+    <div class="bridge-heading" aria-hidden="true"></div>
+    <div id="right-title" class="revision"></div>
+  </div>
+  <main id="diff-body">
+    <div id="left-ruler" class="left-ruler" aria-hidden="true"><canvas id="left-ruler-canvas"></canvas><div id="left-ruler-thumb"></div></div>
+    <section id="original" aria-label="原始版本"></section>
+    <div id="left-gutter" class="center-gutter left-gutter" aria-hidden="true"><div class="gutter-hunks"></div><div class="gutter-lines"></div></div>
+    <div id="bridge" aria-hidden="true"><svg id="connections" xmlns="http://www.w3.org/2000/svg"></svg></div>
+    <div id="right-gutter" class="center-gutter right-gutter" aria-hidden="true"><div class="gutter-hunks"></div><div class="gutter-lines"></div></div>
+    <section id="modified" aria-label="修改后版本"></section>
+  </main>
   <div id="notice" class="notice" role="status" hidden></div>
   <div id="loading" class="loading" role="status">正在加载差异…</div>
 </div>

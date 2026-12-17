@@ -8,6 +8,20 @@ export interface DiffChange {
   modifiedEnd: number;
 }
 
+/** 单行内的词级/字符级变更范围（0-based 行号与列范围，右端不包含）。 */
+export interface DiffInlineSpan {
+  line: number;
+  startColumn: number;
+  endColumn: number;
+}
+
+/** 单个修改块（changed）左右两侧的行内精细差异片段。 */
+export interface DiffInlineChange {
+  changeIndex: number;
+  original: DiffInlineSpan[];
+  modified: DiffInlineSpan[];
+}
+
 export interface DiffEditorSettings {
   fontFamily: string;
   fontSize: number;
@@ -63,5 +77,6 @@ export interface DiffWorkerRequest {
 export interface DiffWorkerResult {
   id: number;
   changes: DiffChange[];
+  inline?: DiffInlineChange[];
   error?: string;
 }

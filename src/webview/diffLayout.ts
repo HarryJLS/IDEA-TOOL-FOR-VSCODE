@@ -1,5 +1,23 @@
 import type { DiffChange } from '../diffTypes';
 
+export type DiffChangeKind = 'inserted' | 'deleted' | 'changed';
+
+export function diffChangeKind(change: DiffChange): DiffChangeKind {
+  if (change.originalStart === change.originalEnd) return 'inserted';
+  if (change.modifiedStart === change.modifiedEnd) return 'deleted';
+  return 'changed';
+}
+
+export function countDiffStats(changes: readonly DiffChange[]): { added: number; deleted: number } {
+  let added = 0;
+  let deleted = 0;
+  for (const change of changes) {
+    deleted += change.originalEnd - change.originalStart;
+    added += change.modifiedEnd - change.modifiedStart;
+  }
+  return { added, deleted };
+}
+
 export function changeAtLine(changes: readonly DiffChange[], line: number, original: boolean): number {
   const start = original ? 'originalStart' : 'modifiedStart';
   const end = original ? 'originalEnd' : 'modifiedEnd';

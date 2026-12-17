@@ -3,8 +3,8 @@ const { test } = require('node:test');
 const { loadSource } = require('./helpers.cjs');
 
 const plain = value => JSON.parse(JSON.stringify(value));
-const { computeDiffChanges, splitLines } = loadSource('src/git/diffHunks.ts', {});
-const { adjacentChangeIndex, changeAtLine, mapDiffLine, visibleDiffChanges } = loadSource('src/webview/diffLayout.ts', {});
+const { computeDiffChanges, computeInlineDiffs, splitLines } = loadSource('src/git/diffHunks.ts', {});
+const { adjacentChangeIndex, changeAtLine, countDiffStats, diffChangeKind, mapDiffLine, visibleDiffChanges } = loadSource('src/webview/diffLayout.ts', {});
 
 test('IDEA Diff preserves zero-length insertion/deletion ranges, including EOF and empty files', () => {
   assert.deepEqual(plain(computeDiffChanges('a\nb', 'a\nx\nb')), [{ originalStart: 1, originalEnd: 1, modifiedStart: 1, modifiedEnd: 2 }]);
@@ -474,4 +474,51 @@ test('theme rules reach ready pages from the contributed VS Code theme and refre
   await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(themes().length, 2);
   assert.deepEqual(plain(themes().at(-1).rules), [{ token: 'comment', foreground: '6A9955' }]);
+});
+
+test('inline word-level diffs highlight changed tokens inside modified hunks and skip pure insert/delete', () => {
+  const left = [
+    'from typing import Annotated',
+    'keep = 1',
+    'removed_only()',
+  ].join('\n');
+  const right = [
+    'from fastapi import APIRouter',
+    'keep = 1',
+  ].join('\n');
+  const changes = computeDiffChanges(left, right);
+  assert.equal(changes.length, 2);
+  assert.equal(diffChangeKind(changes[0]), 'changed');
+  assert.equal(diffChangeKind(changes[1]), 'deleted');
+  assert.deepEqual(plain(countDiffStats(changes)), { added: 1, deleted: 2 });
+
+  const inline = plain(computeInlineDiffs(left, right, changes));
+  assert.equal(inline.length, 1);
+  assert.equal(inline[0].changeIndex, 0);
+  const leftLine = splitLines(left)[0];
+  const rightLine = splitLines(right)[0];
+  assert.deepEqual(
+    inline[0].original.map(span => leftLine.slice(span.startColumn, span.endColumn)),
+    ['typing', 'Annotated'],
+  );
+  assert.deepEqual(
+    inline[0].modified.map(span => rightLine.slice(span.startColumn, span.endColumn)),
+    ['fastapi', 'APIRouter'],
+  );
+});
+
+test('inline word-level diffs respect ignoreWhitespace and bound oversized modified hunks', () => {
+  const left = '  foo(a, b)';
+  const right = '    foo(a,   c)';
+  const changes = computeDiffChanges(left, right);
+  const inline = plain(computeInlineDiffs(left, right, changes, true));
+  assert.equal(inline.length, 1);
+  assert.deepEqual(inline[0].original.map(span => left.slice(span.startColumn, span.endColumn)), ['b']);
+  assert.deepEqual(inline[0].modified.map(span => right.slice(span.startColumn, span.endColumn)), ['c']);
+
+  // 超大修改块跳过行内计算，保证大文件流畅
+  const hugeLeft = Array.from({ length: 60 }, (_, i) => `old_${i}`).join('\n');
+  const hugeRight = Array.from({ length: 60 }, (_, i) => `new_${i}`).join('\n');
+  const hugeChanges = computeDiffChanges(hugeLeft, hugeRight);
+  assert.deepEqual(plain(computeInlineDiffs(hugeLeft, hugeRight, hugeChanges)), []);
 });

@@ -7,7 +7,7 @@
  * - 位于最后一个变更块时点「下一个修改」，返回 -1 交由上层切换到下一个文件的第一个修改。
  */
 
-import type { DiffChange } from '../diffTypes';
+import type { DiffChange, DiffInlineChange, DiffInlineSpan } from '../diffTypes';
 
 export interface DiffHunk {
   /** 左侧（原始文件）0-based 起始行（含） */
@@ -24,6 +24,11 @@ type EditOp = 'equal' | 'delete' | 'insert';
 
 /** Myers 编辑距离上限：超大/极度分散的文件自动降级为单块，避免卡顿 */
 const MAX_MYERS_D = 1500;
+/** 行内词级差异的块规模与编辑距离上限，兼顾精细度与大块性能 */
+const MAX_INLINE_HUNK_LINES = 40;
+const MAX_INLINE_TOKENS = 600;
+const MAX_INLINE_MYERS_D = 120;
+const INLINE_TOKEN_RE = /[A-Za-z0-9_]+|[一-鿿぀-ヿ가-힯]+|[ \t]+|./g;
 
 /** 将文本拆分为行数组；空串视为 0 行（新增/删除整文件时关键） */
 export function splitLines(text: string): string[] {
@@ -71,6 +76,100 @@ export function computeDiffChanges(leftText: string, rightText: string): DiffCha
   }
   if (current) changes.push(current);
   return changes;
+}
+
+interface InlineToken {
+  text: string;
+  line: number;
+  startColumn: number;
+  endColumn: number;
+  newline: boolean;
+}
+
+function tokenizeHunk(lines: readonly string[], start: number, end: number, ignoreWhitespace: boolean): InlineToken[] {
+  const tokens: InlineToken[] = [];
+  for (let line = start; line < end; line++) {
+    if (line > start) {
+      tokens.push({ text: '\n', line, startColumn: 0, endColumn: 0, newline: true });
+    }
+    const content = lines[line] ?? '';
+    INLINE_TOKEN_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = INLINE_TOKEN_RE.exec(content)) !== null) {
+      const text = match[0];
+      if (ignoreWhitespace && /^[ \t]+$/.test(text)) continue;
+      tokens.push({
+        text,
+        line,
+        startColumn: match.index,
+        endColumn: match.index + text.length,
+        newline: false,
+      });
+    }
+  }
+  return tokens;
+}
+
+function pushMergedSpan(spans: DiffInlineSpan[], token: InlineToken): void {
+  if (token.newline || token.endColumn <= token.startColumn) return;
+  const prev = spans[spans.length - 1];
+  if (prev && prev.line === token.line && prev.endColumn === token.startColumn) {
+    prev.endColumn = token.endColumn;
+  } else {
+    spans.push({ line: token.line, startColumn: token.startColumn, endColumn: token.endColumn });
+  }
+}
+
+/** 计算修改块（changed）内的词级精细差异，供 IDEA 风格行内高亮使用。 */
+export function computeInlineDiffs(
+  leftText: string,
+  rightText: string,
+  changes: readonly DiffChange[],
+  ignoreWhitespace = false,
+): DiffInlineChange[] {
+  if (!changes.length) return [];
+  const leftLines = splitLines(leftText);
+  const rightLines = splitLines(rightText);
+  const result: DiffInlineChange[] = [];
+
+  for (let changeIndex = 0; changeIndex < changes.length; changeIndex++) {
+    const change = changes[changeIndex];
+    const origCount = change.originalEnd - change.originalStart;
+    const modCount = change.modifiedEnd - change.modifiedStart;
+    if (origCount <= 0 || modCount <= 0) continue;
+    if (origCount > MAX_INLINE_HUNK_LINES || modCount > MAX_INLINE_HUNK_LINES) continue;
+
+    const leftTokens = tokenizeHunk(leftLines, change.originalStart, change.originalEnd, ignoreWhitespace);
+    const rightTokens = tokenizeHunk(rightLines, change.modifiedStart, change.modifiedEnd, ignoreWhitespace);
+    if (!leftTokens.length || !rightTokens.length) continue;
+    if (leftTokens.length > MAX_INLINE_TOKENS || rightTokens.length > MAX_INLINE_TOKENS) continue;
+
+    const ops = myersDiff(
+      leftTokens.map(token => token.text),
+      rightTokens.map(token => token.text),
+      MAX_INLINE_MYERS_D,
+    );
+    if (!ops) continue;
+
+    const original: DiffInlineSpan[] = [];
+    const modified: DiffInlineSpan[] = [];
+    let li = 0;
+    let ri = 0;
+    for (const op of ops) {
+      if (op === 'equal') {
+        li++;
+        ri++;
+      } else if (op === 'delete') {
+        pushMergedSpan(original, leftTokens[li++]);
+      } else {
+        pushMergedSpan(modified, rightTokens[ri++]);
+      }
+    }
+    if (original.length || modified.length) {
+      result.push({ changeIndex, original, modified });
+    }
+  }
+  return result;
 }
 
 /** 计算左右文本之间的所有行级变更块（按行号升序排列、互不重叠） */
@@ -195,11 +294,11 @@ function internLines(a: string[], b: string[]): { aIds: Int32Array; bIds: Int32A
 }
 
 /** Myers O(ND) 最短编辑脚本算法；超出上限返回 null 供上层降级 */
-function myersDiff(a: string[], b: string[]): EditOp[] | null {
+function myersDiff(a: string[], b: string[], limit = MAX_MYERS_D): EditOp[] | null {
   const n = a.length;
   const m = b.length;
   const { aIds, bIds } = internLines(a, b);
-  const maxD = Math.min(n + m, MAX_MYERS_D);
+  const maxD = Math.min(n + m, limit);
   const offset = maxD;
   const v = new Int32Array(2 * maxD + 1);
   // trace[d] 只保存第 d 步回溯实际需要的 [- (d - 1), d - 1] 区间，避免每步整段拷贝 v
