@@ -216,8 +216,7 @@ function decorate(): void {
       options: {
         isWholeLine: true, className: empty ? `diff-anchor ${kind}${start >= model.getLineCount() ? ' at-end' : ''}` : `diff-block ${kind}`,
         linesDecorationsClassName: `diff-gutter ${kind}`,
-        // 不在概览标尺上画红 / 绿 / 蓝标记：整段改动时会连成一条纯色竖条盖住滚动条，
-        // 改动位置由行内高亮与行号旁的标记表达即可
+        overviewRuler: { color: kind === 'inserted' ? '#73c991' : kind === 'deleted' ? '#f14c4c' : '#569cd6', position: monaco.editor.OverviewRulerLane.Full },
         stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
       },
     };
