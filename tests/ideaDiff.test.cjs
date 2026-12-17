@@ -62,6 +62,7 @@ function harness() {
   const commands = [];
   const changes = [];
   const settingsChanges = [];
+  const themeChanges = [];
   const scopes = [];
   const config = {};
   const disposable = { dispose() {} };
@@ -75,11 +76,22 @@ function harness() {
       onDidChangeConfiguration: fn => { settingsChanges.push(fn); return disposable; },
       onDidChangeTextDocument: fn => { changes.push(fn); return disposable; },
       openTextDocument: async value => ({ getText: () => value.text ?? '', uri: value, lineCount: 3 }),
+      fs: {
+        stat: async () => ({ size: 1 }),
+        // 主题文件夹具：贡献的 Test Dark 主题只有一个 comment 规则
+        readFile: async () => new TextEncoder().encode(JSON.stringify({
+          tokenColors: [{ scope: 'comment', settings: { foreground: '#6A9955' } }],
+        })),
+      },
+    },
+    extensions: {
+      all: [{ extensionUri: '/themes-ext', packageJSON: { contributes: { themes: [{ id: 'Test Dark', label: 'Test Dark', path: './themes/test.json' }] } } }],
     },
     commands: { executeCommand: async (...args) => commands.push(args) },
     window: {
       tabGroups: { all: [] },
       visibleTextEditors: [],
+      onDidChangeActiveColorTheme: fn => { themeChanges.push(fn); return disposable; },
       showTextDocument: async (...args) => commands.push(['source', ...args]),
       createWebviewPanel: (viewType, title, viewColumn, options) => {
         const posted = [];
@@ -112,7 +124,7 @@ function harness() {
     info: { leftUri: uri('git-jetlog', `/${encodeURIComponent(file)}`, `sha=${'a'.repeat(40)}`), rightUri: { ...uri('file', `/${file}`), text: rightText }, filePath: file, index: 0, total: 2 },
     source: 'log', title: file, token: 0, git,
   });
-  return { panels, commands, config, vscode, service, request, changes, navigator, settingsChanges, scopes };
+  return { panels, commands, config, vscode, service, request, changes, navigator, settingsChanges, scopes, themeChanges };
 }
 
 test('IDEA Diff reuses one page, restores hidden contexts, reads exact paths and isolates repository caches', async t => {
@@ -159,10 +171,12 @@ test('oversized or binary previews show a recoverable error after readiness inst
   const h = harness(); t.after(() => h.service.dispose());
   await h.service.open(h.request('big.py', { root: '/repo', run: async () => '' }, 'a'.repeat(1500001)));
   await h.panels[0].send({ type: 'ready' });
-  assert.match(h.panels[0].posted.at(-1).message, /1.5 MB/);
+  // 主题规则消息与请求无关，按类型取最后一条通知
+  const lastNotice = () => h.panels[0].posted.filter(msg => msg.type === 'notice').at(-1);
+  assert.match(lastNotice().message, /1.5 MB/);
   assert.ok(!h.panels[0].posted.some(msg => msg.type === 'content'));
   await h.service.open(h.request('binary.py', { root: '/repo', run: async () => '' }, '\0binary'));
-  assert.match(h.panels[0].posted.at(-1).message, /二进制/);
+  assert.match(lastNotice().message, /二进制/);
 });
 
 test('custom Diff navigation shares the registered file source and rejects outdated comparison sessions', async t => {
@@ -350,4 +364,114 @@ test('custom navigation rejects another repository even when clones share identi
   assert.equal(synced, 0); assert.equal(opened, 0);
   assert.equal(await navigator.openAdjacentCustomDiff('log', info, 1, '/clone-b'), true);
   assert.equal(synced, 1); assert.equal(opened, 1);
+});
+
+test('VS Code theme JSONC parsing tolerates comments, trailing commas and comment-like strings', () => {
+  const { parseThemeFile } = loadSource('src/theme/monacoTheme.ts', {});
+  const parsed = parseThemeFile(`{
+    // 行注释
+    "name": "http://not-a-comment /* 也不是 */",
+    "colors": { "editor.background": "#1e1e1e", },
+    /* 块
+       注释 */
+    "tokenColors": [ { "scope": "comment", "settings": { "foreground": "#6A9955" } }, ],
+  }`);
+  assert.equal(parsed.name, 'http://not-a-comment /* 也不是 */');
+  assert.equal(parsed.colors['editor.background'], '#1e1e1e');
+  assert.equal(parsed.tokenColors.length, 1);
+  assert.equal(parseThemeFile('{ broken'), undefined);
+  assert.equal(parseThemeFile('[]'), undefined);
+});
+
+test('theme include merging keeps base rules first and lets the including theme override colors', () => {
+  const { mergeThemeFile } = loadSource('src/theme/monacoTheme.ts', {});
+  const base = { colors: { 'editor.background': '#000000', 'editor.foreground': '#ffffff' },
+    tokenColors: [{ scope: 'comment', settings: { foreground: '#111111' } }] };
+  const override = { colors: { 'editor.background': '#1e1e1e' },
+    tokenColors: [{ scope: 'comment', settings: { foreground: '#222222' } }] };
+  const merged = mergeThemeFile(base, override);
+  assert.equal(merged.colors['editor.background'], '#1e1e1e');
+  assert.equal(merged.colors['editor.foreground'], '#ffffff');
+  assert.deepEqual(plain(merged.tokenColors.map(rule => rule.settings.foreground)), ['#111111', '#222222']);
+});
+
+test('Monaco token rules map TextMate scopes by specificity with later rules winning ties', () => {
+  const { monacoTokenRules } = loadSource('src/theme/monacoTheme.ts', {});
+  const byToken = Object.fromEntries(plain(monacoTokenRules([
+    { scope: 'comment', settings: { foreground: '#608B4E' } },
+    { scope: 'constant.numeric', settings: { foreground: '#B5CEA8' } },
+    { scope: 'entity.name.type', settings: { foreground: '#4EC9B0' } },
+    { scope: 'keyword', settings: { foreground: '#569CD6' } },
+    { scope: 'keyword.control', settings: { foreground: '#C586C0' } },
+    { scope: 'variable', settings: { foreground: '#9CDCFE' } },
+    { scope: 'entity.name.function', settings: { foreground: '#DCDCAA' } },
+    { scope: 'punctuation', settings: { foreground: '#D4D4D4' } },
+    { scope: 'string', settings: { foreground: '#CE9178' } },
+    { scope: 'string', settings: { foreground: '#AAAAAA' } },
+    { scope: 'constant.character.escape', settings: { foreground: '#D7BA7D' } },
+  ])).map(rule => [rule.token, rule]));
+  assert.equal(byToken.comment.foreground, '608B4E');
+  assert.equal(byToken.number.foreground, 'B5CEA8');
+  assert.equal(byToken.type.foreground, '4EC9B0');
+  // type.identifier 走 entity.name.type，与 type 同色：省略，Monaco 按前缀回退到 type
+  assert.equal(byToken['type.identifier'], undefined);
+  assert.equal(byToken.keyword.foreground, '569CD6');
+  // 更具体的 keyword.control 压过宽泛的 keyword
+  assert.equal(byToken['keyword.control'].foreground, 'C586C0');
+  assert.equal(byToken.identifier.foreground, '9CDCFE');
+  assert.equal(byToken.function.foreground, 'DCDCAA');
+  assert.equal(byToken.delimiter.foreground, 'D4D4D4');
+  // 同 scope 后定义的规则整体覆盖前者
+  assert.equal(byToken.string.foreground, 'AAAAAA');
+  // string.escape 命中 constant.character.escape，与 string 不同色，单独下发
+  assert.equal(byToken['string.escape'].foreground, 'D7BA7D');
+});
+
+test('Monaco token rules keep font styles, comma-separated scopes and array scopes', () => {
+  const { monacoTokenRules } = loadSource('src/theme/monacoTheme.ts', {});
+  const byToken = Object.fromEntries(plain(monacoTokenRules([
+    { scope: 'comment, punctuation.definition.comment', settings: { foreground: '#608B4E', fontStyle: 'italic' } },
+    { scope: ['keyword', 'storage'], settings: { foreground: '#569CD6', fontStyle: 'bold' } },
+    { scope: 'string', settings: { foreground: '#CE9178', fontStyle: 'normal' } },
+  ])).map(rule => [rule.token, rule]));
+  assert.equal(byToken.comment.foreground, '608B4E');
+  assert.equal(byToken.comment.fontStyle, 'italic');
+  assert.equal(byToken.keyword.foreground, '569CD6');
+  assert.equal(byToken.keyword.fontStyle, 'bold');
+  // normal / none 等同于无样式，不下发
+  assert.equal(byToken.string.fontStyle, undefined);
+});
+
+test('theme colors normalize to Monaco hex without the hash', () => {
+  const { normalizeColor } = loadSource('src/theme/monacoTheme.ts', {});
+  assert.equal(normalizeColor('#abc'), 'AABBCC');
+  assert.equal(normalizeColor('#1e1e1e'), '1E1E1E');
+  assert.equal(normalizeColor('#1E1E1E80'), '1E1E1E80');
+  assert.equal(normalizeColor('rgb(30, 30, 30)'), '1E1E1E');
+  assert.equal(normalizeColor('rgba(255, 0, 0, 0.5)'), 'FF000080');
+  assert.equal(normalizeColor('red'), undefined);
+  assert.equal(normalizeColor('#12345'), undefined);
+  assert.equal(normalizeColor(undefined), undefined);
+});
+
+test('theme without usable token colors yields no Monaco rules', () => {
+  const { monacoTokenRules } = loadSource('src/theme/monacoTheme.ts', {});
+  assert.deepEqual(plain(monacoTokenRules([])), []);
+  // 只有背景色的规则会整段染色盖住差异高亮，忽略
+  assert.deepEqual(plain(monacoTokenRules([{ scope: 'comment', settings: { background: '#ff0000' } }])), []);
+  assert.deepEqual(plain(monacoTokenRules([{ settings: { foreground: '#ff0000' } }])), []);
+});
+
+test('theme rules reach ready pages from the contributed VS Code theme and refresh on theme change', async t => {
+  const h = harness(); t.after(() => h.service.dispose());
+  h.config.colorTheme = 'Test Dark';
+  await h.service.open(h.request('a.py', { root: '/repo', run: async () => 'text' }));
+  await h.panels[0].send({ type: 'ready' });
+  const themes = () => h.panels[0].posted.filter(msg => msg.type === 'theme');
+  assert.deepEqual(plain(themes().at(-1).rules), [{ token: 'comment', foreground: '6A9955' }]);
+  // 切换主题后订阅回调要重新读取主题文件并再次下发
+  h.themeChanges[0]();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(themes().length, 2);
+  assert.deepEqual(plain(themes().at(-1).rules), [{ token: 'comment', foreground: '6A9955' }]);
 });

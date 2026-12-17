@@ -5,6 +5,7 @@ import type { IGitService } from '../git/gitService';
 import { isLatestDiffOpen, type DiffNavigator, type DiffSourceId, type OpenedDiffInfo } from '../provider/diffNavigator';
 import { decodeSnapshotPath, EMPTY_TREE_REF, GitContentProvider } from '../provider/gitContentProvider';
 import { buildIdeaDiffHtml } from './ideaDiffHtml';
+import { clearMonacoTokenRulesCache, loadMonacoTokenRules } from './vscodeTheme';
 
 export interface IdeaDiffRequest {
   info: OpenedDiffInfo;
@@ -51,6 +52,11 @@ export class IdeaDiffPanel implements vscode.Disposable {
     private readonly contentProvider?: GitContentProvider,
   ) {
     navigator.bindCustomHost(this);
+    this.subscriptions.push(vscode.window.onDidChangeActiveColorTheme(() => {
+      // 切换主题后重新读取主题文件，让已打开的差异页面跟随新的语法配色
+      clearMonacoTokenRulesCache();
+      void this.pushTheme();
+    }));
     this.subscriptions.push(vscode.workspace.onDidChangeConfiguration(event => {
       if (!event.affectsConfiguration('editor')) return;
       for (const page of this.pages) {
@@ -163,6 +169,7 @@ export class IdeaDiffPanel implements vscode.Disposable {
     if (!message || page.disposed) return;
     if (message.type === 'ready') {
       page.ready = true;
+      void this.pushTheme();
       this.post(page, { type: 'loading', id: page.request.token, filePath: page.request.info.filePath });
       if (page.controller && !page.controller.signal.aborted) return;
       if (page.stale) {
@@ -251,6 +258,13 @@ export class IdeaDiffPanel implements vscode.Disposable {
     if (!page.ready || page.disposed || !page.data) return;
     this.post(page, { ...page.data, edge: page.pendingEdge });
     page.pendingEdge = undefined;
+  }
+
+  /** 把当前 VS Code 主题的语法配色下发给所有已就绪的页面；读取失败时下发空规则回退到内置主题。 */
+  private async pushTheme(): Promise<void> {
+    const rules = await loadMonacoTokenRules();
+    if (this.disposed) return;
+    for (const page of this.pages) this.post(page, { type: 'theme', rules });
   }
 
   private async read(uri: vscode.Uri, git: IGitService, signal: AbortSignal): Promise<string> {

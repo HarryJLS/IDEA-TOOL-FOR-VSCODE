@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.11
+
+### 修正
+
+- IDEA 风格 Diff 的代码配色改为跟随 VS Code 当前主题：扩展读取 `workbench.colorTheme` 对应的主题文件（含 `include` 链），把 TextMate scope 规则映射成 Monaco token 规则后下发页面；此前页面只取用了主题的界面颜色（背景、行号、选区），语法高亮沿用 Monaco 内置的 `vs` / `vs-dark` 配色，与用户主题不一致。切换主题时已打开的差异页面同步更新；读取失败时回退到内置配色，不影响 Diff 展示
+
 ## 1.0.10
 
 ### 性能

@@ -15,7 +15,8 @@ function loadSource(file, vscode) {
     module, exports: module.exports,
     require: (name) => name === 'vscode' ? vscode : realRequire(name),
     // AbortController：页面逻辑用它取消被新请求取代的 git 扫描
-    Buffer, process, URLSearchParams, setTimeout, clearTimeout, AbortController,
+    // TextDecoder / TextEncoder：读取 VS Code 主题文件与测试夹具编码
+    Buffer, process, URLSearchParams, setTimeout, clearTimeout, AbortController, TextDecoder, TextEncoder,
   }, { filename });
   return module.exports;
 }

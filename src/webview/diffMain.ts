@@ -84,13 +84,16 @@ const modified = monaco.editor.create(element('modified'), options);
 const leftDecorations = original.createDecorationsCollection();
 const rightDecorations = modified.createDecorationsCollection();
 
+/** 扩展侧下发的当前 VS Code 主题语法配色；为空时回退到 Monaco 内置主题的 token 颜色。 */
+let themeRules: monaco.editor.ITokenThemeRule[] = [];
+
 function applyTheme(): void {
   const style = getComputedStyle(document.body);
   const color = (name: string, fallback: string) => style.getPropertyValue(`--vscode-${name}`).trim() || fallback;
   const light = document.body.classList.contains('vscode-light') || document.body.classList.contains('vscode-high-contrast-light');
   const highContrast = document.body.classList.contains('vscode-high-contrast');
   monaco.editor.defineTheme('idea-vscode', {
-    base: highContrast ? 'hc-black' : document.body.classList.contains('vscode-high-contrast-light') ? 'hc-light' : light ? 'vs' : 'vs-dark', inherit: true, rules: [],
+    base: highContrast ? 'hc-black' : document.body.classList.contains('vscode-high-contrast-light') ? 'hc-light' : light ? 'vs' : 'vs-dark', inherit: true, rules: themeRules,
     colors: {
       'editor.background': color('editor-background', light ? '#ffffff' : '#1e1e1e'),
       'editor.foreground': color('editor-foreground', light ? '#333333' : '#d4d4d4'),
@@ -344,7 +347,7 @@ document.addEventListener('keydown', event => {
 
 window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
   const message = event.data;
-  if (message.type !== 'loading' && message.type !== 'settings' && message.id !== requestId) return;
+  if (message.type !== 'loading' && message.type !== 'settings' && message.type !== 'theme' && message.id !== requestId) return;
   switch (message.type) {
     case 'loading':
       if (message.id < requestId) return;
@@ -403,6 +406,7 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       else reveal(message.edge === 'last' ? changes.length - 1 : 0);
       break;
     case 'notice': showNotice(message.message); break;
+    case 'theme': themeRules = message.rules; applyTheme(); break;
   }
 });
 window.addEventListener('pagehide', () => {

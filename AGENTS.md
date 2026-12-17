@@ -29,6 +29,7 @@ src/
   provider/                  GitContentProvider、DiffNavigator、GitBlameProvider
   views/                     Git Log 入口视图、Commit 工具窗口提供者与 HTML
   webview/                   Git Webview 前端源码（main.ts、commitMain.ts 等）
+  theme/                     VS Code 主题 → Monaco 主题映射（纯函数，供 IDEA Diff 使用）
   types.ts                   Git 端与 Webview 共享类型
 media/
   *.js / *.svg / icon.png    starttool Webview 脚本与图标

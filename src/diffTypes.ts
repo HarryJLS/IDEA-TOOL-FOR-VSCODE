@@ -1,3 +1,5 @@
+import type { MonacoTokenRule } from './theme/monacoTheme';
+
 /** 行范围使用 0-based、右端不包含；空范围准确表示新增或删除的锚点。 */
 export interface DiffChange {
   originalStart: number;
@@ -39,7 +41,9 @@ export type IdeaDiffToWebview = IdeaDiffData
   | { type: 'settings'; settings: DiffEditorSettings }
   | { type: 'navigate'; id: number; delta: -1 | 1 }
   | { type: 'reveal'; id: number; edge: 'first' | 'last' }
-  | { type: 'notice'; id: number; message: string };
+  | { type: 'notice'; id: number; message: string }
+  /** 当前 VS Code 主题的语法配色，页面据此定义 Monaco 主题；不带 id，与具体请求无关。 */
+  | { type: 'theme'; rules: MonacoTokenRule[] };
 
 export type IdeaDiffFromWebview = { type: 'ready' }
   | { type: 'adjacent'; id: number; delta: -1 | 1 }
