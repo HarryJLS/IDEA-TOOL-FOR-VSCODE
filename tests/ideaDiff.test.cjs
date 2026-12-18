@@ -1,5 +1,8 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
 const { loadSource } = require('./helpers.cjs');
 
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -124,7 +127,7 @@ function harness() {
     info: { leftUri: uri('git-jetlog', `/${encodeURIComponent(file)}`, `sha=${'a'.repeat(40)}`), rightUri: { ...uri('file', `/${file}`), text: rightText }, filePath: file, index: 0, total: 2 },
     source: 'log', title: file, token: 0, git,
   });
-  return { panels, commands, config, vscode, service, request, changes, navigator, settingsChanges, scopes, themeChanges };
+  return { panels, commands, config, vscode, service, request, uri, changes, navigator, settingsChanges, scopes, themeChanges };
 }
 
 test('IDEA Diff reuses one page, restores hidden contexts, reads exact paths and isolates repository caches', async t => {
@@ -165,6 +168,70 @@ test('IDEA Diff rejects stale reads and messages, respects pinned tabs and the n
   assert.equal(h.panels.length, 2);
   h.config.diffView = 'native';
   assert.equal(await h.service.open(h.request('native.py', {})), false);
+});
+
+test('paths missing from a revision render as an empty side instead of failing the whole page', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jetlog-idea-missing-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const { GitCliService } = loadSource('src/git/gitService.ts', {});
+  const git = new GitCliService(root);
+  await git.run(['init', '-b', 'main']);
+  await git.run(['config', 'user.name', 'Test']);
+  await git.run(['config', 'user.email', 'test@example.com']);
+  await fs.mkdir(path.join(root, 'models'));
+  await fs.writeFile(path.join(root, 'models/keep.py'), 'keep\n');
+  await git.run(['add', '.']);
+  await git.run(['commit', '-m', 'base']);
+  const base = (await git.run(['rev-parse', 'HEAD'])).trim();
+  await fs.writeFile(path.join(root, 'models/open_id_user.py'), 'added\n');
+  await git.run(['add', '.']);
+  await git.run(['commit', '-m', 'add']);
+  const added = (await git.run(['rev-parse', 'HEAD'])).trim();
+  await git.run(['rm', 'models/keep.py']);
+  await git.run(['commit', '-m', 'delete']);
+  const deleted = (await git.run(['rev-parse', 'HEAD'])).trim();
+
+  const h = harness(); t.after(() => h.service.dispose());
+  const snapshot = (file, sha) => h.uri('git-jetlog', `/${file}`, `sha=${sha}`);
+  const open = async (file, leftUri, rightUri) => {
+    await h.service.open({ info: { leftUri, rightUri, filePath: file, index: 0, total: 1 }, source: 'log', title: file, token: 0, git });
+    await h.panels[0].send({ type: 'ready' });
+    return h.panels[0].posted.filter(msg => msg.type === 'content').at(-1);
+  };
+  const notices = () => h.panels[0].posted.filter(msg => msg.type === 'notice');
+
+  // 新增文件：父提交里没有这个路径，左侧按空内容渲染成整文件新增
+  const addedContent = await open('models/open_id_user.py', snapshot('models/open_id_user.py', base), snapshot('models/open_id_user.py', added));
+  assert.equal(addedContent.original, '');
+  assert.equal(addedContent.modified, 'added\n');
+  assert.equal(notices().length, 0);
+
+  // 删除文件：目标提交里没有这个路径，右侧按空内容渲染成整文件删除
+  const deletedContent = await open('models/keep.py', snapshot('models/keep.py', added), snapshot('models/keep.py', deleted));
+  assert.equal(deletedContent.original, 'keep\n');
+  assert.equal(deletedContent.modified, '');
+  assert.equal(notices().length, 0);
+
+  // 工作区里已不存在的文件：右侧同样按空内容处理
+  h.vscode.workspace.fs.stat = async () => { const error = new Error('File not found'); error.code = 'FileNotFound'; throw error; };
+  const removed = await open('models/open_id_user.py', snapshot('models/open_id_user.py', added), h.uri('file', '/models/open_id_user.py'));
+  assert.equal(removed.original, 'added\n');
+  assert.equal(removed.modified, '');
+  assert.equal(notices().length, 0);
+
+  // 提交本身失效时不能当成空内容，仍要提示读取失败
+  const contentCount = h.panels[0].posted.filter(msg => msg.type === 'content').length;
+  await open('models/keep.py', snapshot('models/keep.py', 'd'.repeat(40)), snapshot('models/keep.py', base));
+  assert.match(notices().at(-1).message, /does not exist in|exists on disk, but not in/);
+  assert.equal(h.panels[0].posted.filter(msg => msg.type === 'content').length, contentCount);
+
+  // 原生对比的快照提供方保持同样的语义
+  const { GitContentProvider } = loadSource('src/provider/gitContentProvider.ts', { Uri: { from: value => value } });
+  const provider = new GitContentProvider(); t.after(() => provider.dispose());
+  provider.bind(git);
+  assert.equal(await provider.provideTextDocumentContent({ path: '/models/open_id_user.py', query: `sha=${base}` }), '');
+  assert.equal(await provider.provideTextDocumentContent({ path: '/models/keep.py', query: `sha=${deleted}` }), '');
+  assert.match(await provider.provideTextDocumentContent({ path: '/models/keep.py', query: `sha=${'d'.repeat(40)}` }), /无法读取/);
 });
 
 test('oversized or binary previews show a recoverable error after readiness instead of a fake text diff', async t => {

@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import {
   GitBinaryError,
   GitOutputLimitError,
+  isPathMissingInRevision,
   type IGitService,
 } from '../git/gitService';
 
@@ -114,6 +115,9 @@ export class GitContentProvider implements vscode.TextDocumentContentProvider, v
         if (e instanceof GitOutputLimitError || errName === 'GitOutputLimitError') {
           return `// 文件超过 ${Math.round(MAX_CONTENT_BYTES / 1024)} KB 预览上限，已跳过以节省内存`;
         }
+        // 该版本里没有这个路径（新增文件的旧侧、删除文件的新侧）：按空内容处理，
+        // 否则原生对比会把一侧显示成一段 git 报错注释
+        if (await isPathMissingInRevision(git, sha, filePath)) return '';
         const reason = e instanceof Error ? e.message : String(e);
         return `// 无法读取该文件在 ${sha.slice(0, 7)} 中的内容\n// ${reason}`;
       }

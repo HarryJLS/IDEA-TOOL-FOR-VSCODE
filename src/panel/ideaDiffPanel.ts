@@ -1,7 +1,7 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
 import type { DiffEditorSettings, IdeaDiffData, IdeaDiffFromWebview, IdeaDiffToWebview } from '../diffTypes';
-import type { IGitService } from '../git/gitService';
+import { isPathMissingInRevision, type IGitService } from '../git/gitService';
 import { isLatestDiffOpen, type DiffNavigator, type DiffSourceId, type OpenedDiffInfo } from '../provider/diffNavigator';
 import { decodeSnapshotPath, EMPTY_TREE_REF, GitContentProvider } from '../provider/gitContentProvider';
 import { buildIdeaDiffHtml } from './ideaDiffHtml';
@@ -272,7 +272,14 @@ export class IdeaDiffPanel implements vscode.Disposable {
     if (uri.scheme === 'file') {
       const existing = vscode.workspace.textDocuments?.find(doc => doc.uri.toString() === uri.toString());
       if (!existing && vscode.workspace.fs) {
-        const stat = await vscode.workspace.fs.stat(uri);
+        let stat: vscode.FileStat;
+        try {
+          stat = await vscode.workspace.fs.stat(uri);
+        } catch (error) {
+          // 工作区里这个文件已经不存在（被删除、或冲突后被移除）：右侧按空内容处理，显示成整文件删除
+          if ((error as { code?: unknown } | undefined)?.code === 'FileNotFound') return '';
+          throw error;
+        }
         if (stat.size > MAX_CONTENT_BYTES) throw new Error('文件超过 1.5 MB 预览上限，请使用原生对比。');
       }
       text = (existing ?? await vscode.workspace.openTextDocument(uri)).getText();
@@ -287,7 +294,15 @@ export class IdeaDiffPanel implements vscode.Disposable {
         this.snapshots.set(key, cached);
         return cached;
       }
-      text = await git.run(['show', `${ref}:${file}`], undefined, { maxBytes: MAX_CONTENT_BYTES, rejectBinary: true, signal });
+      try {
+        text = await git.run(['show', `${ref}:${file}`], undefined, { maxBytes: MAX_CONTENT_BYTES, rejectBinary: true, signal });
+      } catch (error) {
+        if (signal.aborted) throw error;
+        // 新增文件在父提交里没有内容、删除文件在目标提交里没有内容：该侧按空内容处理，
+        // 否则整页会因一侧读取失败而只显示一条 git 报错
+        if (await isPathMissingInRevision(git, ref, file, signal)) return '';
+        throw error;
+      }
       if (!signal.aborted && /^[\da-f]{40,64}$/i.test(ref) && !text.includes('\0') && Buffer.byteLength(text) <= MAX_CONTENT_BYTES) {
         this.snapshotBytes -= Buffer.byteLength(this.snapshots.get(key) ?? '');
         this.snapshots.set(key, text);

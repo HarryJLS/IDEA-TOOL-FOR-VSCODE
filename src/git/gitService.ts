@@ -59,6 +59,37 @@ export class GitCancelledError extends GitError {
 }
 
 /**
+ * 判断读取 `ref:file` 失败是否只是因为「该版本里没有这个路径」。
+ *
+ * `git show <ref>:<path>` 在路径不存在与 ref 失效时都会报
+ * "fatal: path '...' exists on disk, but not in '<ref>'"，仅凭报错文案无法区分，
+ * 因此用 cat-file 复核两次：路径确实不存在、且 ref 本身仍是有效提交时返回 true，
+ * 调用方据此把该侧当作空内容（新增文件的旧侧、删除文件的新侧）。
+ */
+export async function isPathMissingInRevision(
+  git: IGitService,
+  ref: string,
+  file: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    // 复核路径在目标版本里是否存在；存在说明读取失败另有原因，不能当成空内容
+    await git.run(['cat-file', '-e', `${ref}:${file}`], undefined, { signal });
+    return false;
+  } catch (pathError) {
+    if (signal?.aborted) throw pathError;
+    try {
+      // 再确认 ref 本身是有效提交；ref 失效时保留原始错误，避免把整侧内容误判为空
+      await git.run(['cat-file', '-e', `${ref}^{commit}`], undefined, { signal });
+      return true;
+    } catch (refError) {
+      if (signal?.aborted) throw refError;
+      return false;
+    }
+  }
+}
+
+/**
  * 基于 git CLI 的实现。
  *
  * 低资源占用的关键点：
