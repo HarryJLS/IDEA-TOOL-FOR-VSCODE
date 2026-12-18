@@ -35,6 +35,7 @@ export interface CustomDiffHost {
   isActive(sourceId?: DiffSourceId): boolean;
   navigate(delta: -1 | 1): void;
   reveal(info: OpenedDiffInfo, edge: 'first' | 'last'): boolean;
+  jumpToSource?(): Promise<void> | void;
 }
 
 /**
@@ -92,6 +93,45 @@ export class DiffNavigator implements vscode.Disposable {
   notifyDiffOpened(sourceId: DiffSourceId): void {
     this.activeSourceId = sourceId;
     this.setInDiffContext(true);
+  }
+
+  /** F4 跳转到当前 Diff 对应的工作区实际源文件（兼容 IDEA Diff 页面与原生 Diff 编辑器）。 */
+  async jumpToSource(): Promise<void> {
+    if (this.customHost?.isActive()) {
+      await this.customHost.jumpToSource?.();
+      return;
+    }
+    const { source, current, tabInput } = this.resolveActiveSource();
+    if (!tabInput) return;
+    const activeEditor = vscode.window.activeTextEditor;
+    const rawLine = activeEditor?.selection.active.line ?? 0;
+
+    let targetUri: vscode.Uri = tabInput.modified;
+    if (tabInput.modified.scheme === 'file') {
+      targetUri = tabInput.modified;
+    } else if (tabInput.original.scheme === 'file') {
+      targetUri = tabInput.original;
+    } else {
+      const root = source?.getRepositoryRoot?.();
+      if (root && current?.filePath) {
+        const candidate = vscode.Uri.file(path.join(root, ...current.filePath.split('/')));
+        try {
+          if (vscode.workspace.fs?.stat) {
+            await vscode.workspace.fs.stat(candidate);
+            targetUri = candidate;
+          }
+        } catch {
+          // 工作区文件不存在时回退到快照
+        }
+      }
+    }
+
+    const doc = await vscode.workspace.openTextDocument(targetUri);
+    const line = Math.max(0, Math.min(doc.lineCount - 1, rawLine));
+    await vscode.window.showTextDocument(doc, {
+      selection: new vscode.Range(line, 0, line, 0),
+      viewColumn: activeEditor?.viewColumn,
+    });
   }
 
   /** 打开指定文件 Diff 后，自动定位到首处或末处更改 */

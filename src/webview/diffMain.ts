@@ -908,22 +908,27 @@ element('whitespace').onclick = () => {
   persist();
   void calculate();
 };
+function openSource(): void {
+  if (!data || loading || awaitingAdjacent) return;
+  const rawLine = (lastSide === 'original' ? original : modified).getPosition()!.lineNumber - 1;
+  // 在左侧旧版本里按 F4 时，按当前差异映射换算到对应的新版本/工作区行号
+  const line = lastSide === 'original'
+    ? Math.max(0, Math.floor(mapDiffLine(changes, rawLine, true)))
+    : rawLine;
+  vscode.postMessage({ type: 'source', id: data.id, side: lastSide, line });
+}
+
 element('native').onclick = () => { vscode.postMessage({ type: 'native', id: requestId }); };
-element('source').onclick = () => {
-  if (data && !loading && !awaitingAdjacent) {
-    vscode.postMessage({
-      type: 'source',
-      id: data.id,
-      side: lastSide,
-      line: (lastSide === 'original' ? original : modified).getPosition()!.lineNumber - 1,
-    });
-  }
-};
+element('source').onclick = openSource;
 document.addEventListener('keydown', event => {
   if (event.key === 'F7' || (event.key === 'F5' && event.altKey)) {
     event.preventDefault();
     event.stopPropagation();
     navigate(event.shiftKey ? -1 : 1);
+  } else if (event.key === 'F4' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    event.preventDefault();
+    event.stopPropagation();
+    openSource();
   }
 }, true);
 
@@ -1002,6 +1007,9 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       break;
     case 'navigate':
       navigate(message.delta);
+      break;
+    case 'jumpToSource':
+      openSource();
       break;
     case 'reveal':
       if (loading) pendingEdge = message.edge;

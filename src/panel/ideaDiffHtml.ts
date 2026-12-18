@@ -29,7 +29,7 @@ export function buildIdeaDiffHtml(webview: vscode.Webview, extensionUri: vscode.
     <span id="counter" class="counter" role="status" aria-live="polite"></span>
     <span class="separator toolbar-end-sep"></span>
     <div class="toolbar-group">
-      <button id="source" class="icon-button" title="在编辑器中打开当前侧" aria-label="在编辑器中打开当前侧"><span class="codicon codicon-go-to-file"></span></button>
+      <button id="source" class="icon-button" title="跳转到源文件 (F4)" aria-label="跳转到源文件"><span class="codicon codicon-go-to-file"></span></button>
       <button id="native" class="text-button" title="使用 VS Code 原生对比，可编辑工作区文件">原生对比</button>
     </div>
   </header>

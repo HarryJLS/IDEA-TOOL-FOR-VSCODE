@@ -94,6 +94,18 @@ export class IdeaDiffPanel implements vscode.Disposable {
     if (page && page.navigatingId === undefined && !page.controller) this.post(page, { type: 'navigate', id: page.request.token, delta });
   }
 
+  jumpToSource(): void {
+    const page = [...this.pages].find(item => item.panel.active);
+    if (!page) return;
+    if (page.ready) {
+      this.post(page, { type: 'jumpToSource', id: page.request.token });
+    } else {
+      void this.openSource(page, page.request, 'modified', 0).catch(error => {
+        if (!page.disposed) this.notice(page, error);
+      });
+    }
+  }
+
   reveal(info: OpenedDiffInfo, edge: 'first' | 'last'): boolean {
     const page = [...this.pages].find(item => item.panel.active && sameDiff(item.request.info, info));
     if (!page) return false;
@@ -205,12 +217,7 @@ export class IdeaDiffPanel implements vscode.Disposable {
         break;
       case 'source': {
         if (message.side !== 'original' && message.side !== 'modified') return;
-        const uri = message.side === 'original' ? info.leftUri : info.rightUri;
-        this.contentProvider?.bind(page.request.git);
-        const doc = await vscode.workspace.openTextDocument(uri);
-        if (page.disposed || page.request !== request) return;
-        const line = Math.max(0, Math.min(doc.lineCount - 1, Math.floor(Number(message.line) || 0)));
-        await vscode.window.showTextDocument(doc, { selection: new vscode.Range(line, 0, line, 0), viewColumn: page.panel.viewColumn });
+        await this.openSource(page, request, message.side, message.line);
         break;
       }
       case 'error':
@@ -221,6 +228,18 @@ export class IdeaDiffPanel implements vscode.Disposable {
         this.output.appendLine(`IDEA Diff: ${info.filePath} · ${message.changes} 个更改`);
         break;
     }
+  }
+
+  /** 优先跳转到工作区里的实际源文件（复刻 IDEA F4 行为）；文件已不在磁盘时回退到对应只读快照。 */
+  private async openSource(page: DiffPage, request: IdeaDiffRequest, side: 'original' | 'modified', rawLine: number): Promise<void> {
+    const { info, git } = request;
+    const uri = await resolveSourceUri(info, git.root, side);
+    if (page.disposed || page.request !== request) return;
+    this.contentProvider?.bind(git);
+    const doc = await vscode.workspace.openTextDocument(uri);
+    if (page.disposed || page.request !== request) return;
+    const line = Math.max(0, Math.min(doc.lineCount - 1, Math.floor(Number(rawLine) || 0)));
+    await vscode.window.showTextDocument(doc, { selection: new vscode.Range(line, 0, line, 0), viewColumn: page.panel.viewColumn });
   }
 
   private async load(page: DiffPage, request: IdeaDiffRequest): Promise<void> {
@@ -349,6 +368,31 @@ export class IdeaDiffPanel implements vscode.Disposable {
 
 function sameDiff(a: OpenedDiffInfo, b: OpenedDiffInfo): boolean {
   return a.leftUri.toString() === b.leftUri.toString() && a.rightUri.toString() === b.rightUri.toString();
+}
+
+function isEmptySnapshot(uri: vscode.Uri): boolean {
+  return uri.scheme === GitContentProvider.scheme && new URLSearchParams(uri.query).get('sha') === EMPTY_TREE_REF;
+}
+
+async function resolveSourceUri(info: OpenedDiffInfo, repoRoot: string, side: 'original' | 'modified'): Promise<vscode.Uri> {
+  const workspaceUri = info.rightUri.scheme === 'file'
+    ? info.rightUri
+    : info.leftUri.scheme === 'file'
+      ? info.leftUri
+      : vscode.Uri.file(path.join(repoRoot, ...info.filePath.split('/')));
+  if (vscode.workspace.fs?.stat) {
+    try {
+      await vscode.workspace.fs.stat(workspaceUri);
+      return workspaceUri;
+    } catch {
+      // 文件已在工作区被删除或重命名，继续回退到差异里的可读快照
+    }
+  } else if (workspaceUri === info.rightUri || workspaceUri === info.leftUri) {
+    return workspaceUri;
+  }
+  const preferred = side === 'original' ? info.leftUri : info.rightUri;
+  const alternate = side === 'original' ? info.rightUri : info.leftUri;
+  return !isEmptySnapshot(preferred) ? preferred : alternate;
 }
 
 function revisionLabel(uri: vscode.Uri): string {

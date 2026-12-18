@@ -602,3 +602,71 @@ test('inline word-level diffs respect ignoreWhitespace and bound oversized modif
   const hugeChanges = computeDiffChanges(hugeLeft, hugeRight);
   assert.deepEqual(plain(computeInlineDiffs(hugeLeft, hugeRight, hugeChanges)), []);
 });
+
+test('F4 jumpToSource opens the actual workspace file from historical commit diffs and falls back when deleted', async t => {
+  const h = harness(); t.after(() => h.service.dispose());
+  const uri = (scheme, filePath, query = '') => ({ scheme, path: filePath, query, toString: () => `${scheme}:${filePath}?${query}` });
+  const commitDiff = {
+    info: {
+      leftUri: uri('git-jetlog', '/app/demo.py', `sha=${'a'.repeat(40)}`),
+      rightUri: uri('git-jetlog', '/app/demo.py', `sha=${'b'.repeat(40)}`),
+      filePath: 'app/demo.py',
+      index: 0,
+      total: 1,
+    },
+    source: 'log',
+    title: 'demo.py',
+    token: 0,
+    git: { root: '/repo', run: async () => 'line1\nline2\nline3' },
+  };
+  await h.service.open(commitDiff);
+  const panel = h.panels[0];
+  await panel.send({ type: 'ready' });
+
+  // 触发 F4 命令会向已就绪的 IDEA Diff Webview 发送 jumpToSource
+  h.service.jumpToSource();
+  assert.deepEqual(plain(panel.posted.at(-1)), { type: 'jumpToSource', id: 0 });
+
+  // 工作区文件存在时，即使两端都是 git-jetlog 快照也应直接打开工作区实际文件
+  await panel.send({ type: 'source', id: 0, side: 'original', line: 1 });
+  assert.equal(h.commands.at(-1)[0], 'source');
+  assert.equal(h.commands.at(-1)[1].uri.scheme, 'file');
+  assert.equal(h.commands.at(-1)[1].uri.path, '/repo/app/demo.py');
+  assert.deepEqual(plain(h.commands.at(-1)[2].selection.args), [1, 0, 1, 0]);
+
+  // 工作区文件已删除时，优雅回退到对应的历史快照
+  h.vscode.workspace.fs.stat = async () => { throw Object.assign(new Error('ENOENT'), { code: 'FileNotFound' }); };
+  await panel.send({ type: 'source', id: 0, side: 'modified', line: 2 });
+  assert.equal(h.commands.at(-1)[1].uri.scheme, 'git-jetlog');
+  assert.equal(h.commands.at(-1)[1].uri.query, `sha=${'b'.repeat(40)}`);
+
+  // DiffNavigator.jumpToSource：IDEA Diff 激活时委托给 customHost；原生 Diff 激活时同样跳转工作区文件
+  const { DiffNavigator } = loadSource('src/provider/diffNavigator.ts', h.vscode);
+  const navigator = new DiffNavigator(); t.after(() => navigator.dispose());
+  let customJumps = 0;
+  navigator.bindCustomHost({
+    isActive: () => true,
+    navigate() {},
+    reveal: () => true,
+    jumpToSource: () => { customJumps++; },
+  });
+  await navigator.jumpToSource();
+  assert.equal(customJumps, 1);
+
+  h.vscode.workspace.fs.stat = async () => ({ size: 1 });
+  navigator.bindCustomHost({ isActive: () => false, navigate() {}, reveal: () => false });
+  navigator.registerSource({
+    id: 'log',
+    getRepositoryRoot: () => '/repo',
+    getCurrentDiff: () => commitDiff.info,
+    syncFromTab: () => commitDiff.info,
+    openAdjacentDiff: async () => undefined,
+  });
+  h.vscode.window.tabGroups.activeTabGroup = {
+    activeTab: { input: { original: commitDiff.info.leftUri, modified: commitDiff.info.rightUri } },
+  };
+  h.vscode.window.activeTextEditor = { selection: { active: { line: 1 } }, viewColumn: -1 };
+  await navigator.jumpToSource();
+  assert.equal(h.commands.at(-1)[1].uri.scheme, 'file');
+  assert.equal(h.commands.at(-1)[1].uri.path, '/repo/app/demo.py');
+});

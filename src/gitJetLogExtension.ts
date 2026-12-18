@@ -130,10 +130,11 @@ export function activateGitJetLog(context: vscode.ExtensionContext): void {
     }
   }, output));
 
-  // diff 标题栏与快捷键上的上一个/下一个更改（到文件首尾自动跨文件并同步高亮）
+  // diff 标题栏与快捷键上的上一个/下一个更改（到文件首尾自动跨文件并同步高亮）以及 F4 跳转源文件
   context.subscriptions.push(
     vscode.commands.registerCommand('gitJetLog.diffPrevFile', () => diffNavigator.navigate(-1)),
     vscode.commands.registerCommand('gitJetLog.diffNextFile', () => diffNavigator.navigate(1)),
+    vscode.commands.registerCommand('gitJetLog.diffJumpToSource', () => diffNavigator.jumpToSource()),
   );
 
   context.subscriptions.push(

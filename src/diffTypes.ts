@@ -54,6 +54,7 @@ export type IdeaDiffToWebview = IdeaDiffData
   | { type: 'loading'; id: number; filePath: string }
   | { type: 'settings'; settings: DiffEditorSettings }
   | { type: 'navigate'; id: number; delta: -1 | 1 }
+  | { type: 'jumpToSource'; id: number }
   | { type: 'reveal'; id: number; edge: 'first' | 'last' }
   | { type: 'notice'; id: number; message: string }
   /** 当前 VS Code 主题的语法配色，页面据此定义 Monaco 主题；不带 id，与具体请求无关。 */
