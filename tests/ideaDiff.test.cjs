@@ -583,6 +583,19 @@ test('inline word-level diffs respect ignoreWhitespace and bound oversized modif
   assert.deepEqual(inline[0].original.map(span => left.slice(span.startColumn, span.endColumn)), ['b']);
   assert.deepEqual(inline[0].modified.map(span => right.slice(span.startColumn, span.endColumn)), ['c']);
 
+  // 同一行相邻变更词仅隔空白时合并为连续片段，避免碎片化高亮
+  const phraseLeft = 'return old result';
+  const phraseRight = 'return new value';
+  const phraseInline = plain(computeInlineDiffs(phraseLeft, phraseRight, computeDiffChanges(phraseLeft, phraseRight)));
+  assert.deepEqual(
+    phraseInline[0].original.map(span => phraseLeft.slice(span.startColumn, span.endColumn)),
+    ['old result'],
+  );
+  assert.deepEqual(
+    phraseInline[0].modified.map(span => phraseRight.slice(span.startColumn, span.endColumn)),
+    ['new value'],
+  );
+
   // 超大修改块跳过行内计算，保证大文件流畅
   const hugeLeft = Array.from({ length: 60 }, (_, i) => `old_${i}`).join('\n');
   const hugeRight = Array.from({ length: 60 }, (_, i) => `new_${i}`).join('\n');

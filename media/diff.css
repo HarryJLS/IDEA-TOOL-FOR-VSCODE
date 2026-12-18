@@ -1,80 +1,80 @@
 :root {
   color-scheme: light dark;
-  --gutter-width: 40px;
-  --bridge-width: 28px;
+  --gutter-width: 38px;
+  --bridge-width: 24px;
   --ruler-width: 10px;
 
-  /* JetBrains IDEA Darcula / New UI Dark 风格：克制、通透、低噪点 */
-  --diff-insert-bg: rgba(58, 138, 86, 0.19);
-  --diff-insert-bg-selected: rgba(58, 138, 86, 0.28);
-  --diff-insert-bg-boost: rgba(58, 138, 86, 0.11);
-  --diff-insert-border: rgba(88, 178, 120, 0.46);
-  --diff-insert-border-selected: rgba(110, 202, 142, 0.80);
-  --diff-insert-inline: rgba(74, 170, 108, 0.32);
-  --diff-insert-ruler: #54ad74;
+  /* JetBrains IDEA Darcula / New UI Dark：清透、低噪、克制典雅 */
+  --diff-insert-bg: rgba(54, 134, 82, 0.21);
+  --diff-insert-bg-selected: rgba(54, 134, 82, 0.25);
+  --diff-insert-bg-boost: rgba(54, 134, 82, 0.05);
+  --diff-insert-border: rgba(82, 168, 114, 0.42);
+  --diff-insert-border-selected: rgba(104, 194, 136, 0.68);
+  --diff-insert-inline: rgba(74, 170, 108, 0.34);
+  --diff-insert-ruler: #52a870;
 
-  /* 删除块使用 IDEA 标志性的冷灰调，避免刺眼的亮红破坏代码可读性 */
-  --diff-delete-bg: rgba(130, 140, 156, 0.18);
-  --diff-delete-bg-selected: rgba(130, 140, 156, 0.27);
-  --diff-delete-bg-boost: rgba(130, 140, 156, 0.11);
-  --diff-delete-border: rgba(154, 166, 184, 0.44);
-  --diff-delete-border-selected: rgba(178, 190, 208, 0.76);
-  --diff-delete-inline: rgba(152, 166, 186, 0.30);
-  --diff-delete-ruler: #848f9e;
+  /* 删除块采用 IDEA 标志性冷灰调，不喧宾夺主 */
+  --diff-delete-bg: rgba(118, 128, 146, 0.20);
+  --diff-delete-bg-selected: rgba(118, 128, 146, 0.24);
+  --diff-delete-bg-boost: rgba(118, 128, 146, 0.05);
+  --diff-delete-border: rgba(144, 156, 174, 0.38);
+  --diff-delete-border-selected: rgba(170, 182, 200, 0.64);
+  --diff-delete-inline: rgba(148, 162, 182, 0.30);
+  --diff-delete-ruler: #7d8898;
 
-  /* 修改块使用柔和的钢蓝色调，行内词级高亮略加深 */
-  --diff-change-bg: rgba(72, 122, 192, 0.19);
-  --diff-change-bg-selected: rgba(72, 122, 192, 0.28);
-  --diff-change-bg-boost: rgba(72, 122, 192, 0.11);
-  --diff-change-border: rgba(102, 156, 224, 0.48);
-  --diff-change-border-selected: rgba(126, 180, 246, 0.82);
-  --diff-change-inline: rgba(96, 158, 238, 0.32);
-  --diff-change-ruler: #5e9be2;
+  /* 修改块采用通透钢蓝，行内词级高亮清晰聚焦 */
+  --diff-change-bg: rgba(64, 116, 186, 0.20);
+  --diff-change-bg-selected: rgba(64, 116, 186, 0.24);
+  --diff-change-bg-boost: rgba(64, 116, 186, 0.05);
+  --diff-change-border: rgba(92, 148, 218, 0.44);
+  --diff-change-border-selected: rgba(118, 174, 244, 0.72);
+  --diff-change-inline: rgba(88, 154, 240, 0.35);
+  --diff-change-ruler: #5896df;
 
-  /* 界面细线与行号：随当前 VS Code 主题自适应 */
-  --diff-divider: color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 10%, transparent);
-  --diff-divider-subtle: color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 7%, transparent);
-  --diff-surface-tint: color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 3%, var(--vscode-editor-background));
-  --diff-chip-bg: color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 7%, transparent);
-  --diff-gutter-fg: color-mix(in srgb, var(--vscode-editorLineNumber-foreground, #858585) 84%, transparent);
-  --diff-gutter-active-fg: var(--vscode-editorLineNumber-activeForeground, var(--vscode-editor-foreground));
-  --diff-stat-add: #62be82;
-  --diff-stat-del: #96a2b2;
-  --diff-thumb-bg: var(--vscode-scrollbarSlider-background, rgba(130, 140, 156, 0.30));
-  --diff-thumb-hover: var(--vscode-scrollbarSlider-hoverBackground, rgba(130, 140, 156, 0.50));
+  /* 界面细线与行号：随当前 VS Code 主题自然融入 */
+  --diff-divider: color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 9%, transparent);
+  --diff-divider-subtle: color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 6.5%, transparent);
+  --diff-hover-bg: color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 7%, transparent);
+  --diff-active-bg: color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 11%, transparent);
+  --diff-gutter-fg: color-mix(in srgb, var(--vscode-editorLineNumber-foreground, #858585) 68%, transparent);
+  --diff-gutter-active-fg: color-mix(in srgb, var(--vscode-editorLineNumber-activeForeground, var(--vscode-editor-foreground)) 92%, transparent);
+  --diff-stat-add: #5cb87c;
+  --diff-stat-del: #8f9cad;
+  --diff-thumb-bg: var(--vscode-scrollbarSlider-background, rgba(130, 140, 156, 0.26));
+  --diff-thumb-hover: var(--vscode-scrollbarSlider-hoverBackground, rgba(130, 140, 156, 0.48));
 }
 
 body.vscode-light {
-  /* JetBrains IntelliJ Light 风格：清新浅色、柔和边界 */
-  --diff-insert-bg: rgba(142, 220, 168, 0.30);
-  --diff-insert-bg-selected: rgba(126, 212, 154, 0.42);
-  --diff-insert-bg-boost: rgba(110, 202, 142, 0.17);
-  --diff-insert-border: rgba(74, 166, 104, 0.50);
-  --diff-insert-border-selected: rgba(50, 146, 82, 0.80);
-  --diff-insert-inline: rgba(92, 192, 126, 0.36);
-  --diff-insert-ruler: #409e62;
+  /* JetBrains IntelliJ Light：清浅明快、柔和边界 */
+  --diff-insert-bg: rgba(144, 224, 170, 0.32);
+  --diff-insert-bg-selected: rgba(132, 216, 160, 0.38);
+  --diff-insert-bg-boost: rgba(104, 200, 136, 0.08);
+  --diff-insert-border: rgba(74, 166, 106, 0.46);
+  --diff-insert-border-selected: rgba(52, 144, 84, 0.74);
+  --diff-insert-inline: rgba(92, 194, 126, 0.36);
+  --diff-insert-ruler: #3f9c60;
 
   --diff-delete-bg: rgba(154, 164, 178, 0.22);
-  --diff-delete-bg-selected: rgba(142, 154, 170, 0.33);
-  --diff-delete-bg-boost: rgba(132, 144, 162, 0.14);
-  --diff-delete-border: rgba(130, 142, 158, 0.48);
-  --diff-delete-border-selected: rgba(100, 114, 132, 0.78);
+  --diff-delete-bg-selected: rgba(144, 156, 172, 0.28);
+  --diff-delete-bg-boost: rgba(130, 142, 160, 0.07);
+  --diff-delete-border: rgba(128, 140, 156, 0.44);
+  --diff-delete-border-selected: rgba(96, 110, 130, 0.72);
   --diff-delete-inline: rgba(136, 148, 166, 0.32);
-  --diff-delete-ruler: #8b95a4;
+  --diff-delete-ruler: #8792a2;
 
-  --diff-change-bg: rgba(150, 194, 246, 0.28);
-  --diff-change-bg-selected: rgba(132, 184, 244, 0.40);
-  --diff-change-bg-boost: rgba(116, 174, 242, 0.17);
-  --diff-change-border: rgba(84, 142, 214, 0.50);
-  --diff-change-border-selected: rgba(56, 118, 198, 0.82);
-  --diff-change-inline: rgba(102, 162, 236, 0.36);
-  --diff-change-ruler: #4988d6;
+  --diff-change-bg: rgba(148, 194, 246, 0.30);
+  --diff-change-bg-selected: rgba(136, 186, 244, 0.36);
+  --diff-change-bg-boost: rgba(108, 168, 240, 0.08);
+  --diff-change-border: rgba(82, 140, 214, 0.46);
+  --diff-change-border-selected: rgba(54, 116, 198, 0.74);
+  --diff-change-inline: rgba(98, 162, 240, 0.36);
+  --diff-change-ruler: #4686d4;
 
-  --diff-divider: color-mix(in srgb, var(--vscode-editor-foreground, #333333) 10%, transparent);
+  --diff-divider: color-mix(in srgb, var(--vscode-editor-foreground, #333333) 9%, transparent);
   --diff-divider-subtle: color-mix(in srgb, var(--vscode-editor-foreground, #333333) 6%, transparent);
-  --diff-surface-tint: color-mix(in srgb, var(--vscode-editor-foreground, #333333) 2.5%, var(--vscode-editor-background));
-  --diff-chip-bg: color-mix(in srgb, var(--vscode-editor-foreground, #333333) 6%, transparent);
-  --diff-gutter-fg: color-mix(in srgb, var(--vscode-editorLineNumber-foreground, #6e7781) 82%, transparent);
+  --diff-hover-bg: color-mix(in srgb, var(--vscode-editor-foreground, #333333) 6%, transparent);
+  --diff-active-bg: color-mix(in srgb, var(--vscode-editor-foreground, #333333) 10%, transparent);
+  --diff-gutter-fg: color-mix(in srgb, var(--vscode-editorLineNumber-foreground, #6e7781) 66%, transparent);
   --diff-stat-add: #2c8a4e;
   --diff-stat-del: #687382;
 }
@@ -112,17 +112,17 @@ button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-off
   background: var(--vscode-editor-background);
 }
 
-/* 顶部工具栏：轻盈紧凑，与编辑区自然衔接 */
+/* 顶部工具栏：融入编辑器底色，轻盈低存在感 */
 .diff-toolbar {
-  min-height: 34px;
+  height: 32px;
   flex-shrink: 0;
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 4px;
-  padding: 3px 10px;
+  gap: 3px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--diff-divider);
-  background: var(--diff-surface-tint);
+  background: var(--vscode-editor-background);
 }
 .toolbar-group {
   display: inline-flex;
@@ -133,31 +133,31 @@ button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-off
 .icon-button,
 .text-button {
   border: 0;
-  border-radius: 5px;
+  border-radius: 4px;
   background: transparent;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 24px;
+  height: 22px;
   white-space: nowrap;
   color: var(--vscode-foreground, var(--vscode-editor-foreground));
-  opacity: 0.86;
-  transition: background-color 110ms ease, opacity 110ms ease;
+  opacity: 0.78;
+  transition: background-color 100ms ease, opacity 100ms ease;
 }
-.icon-button { width: 26px; flex-shrink: 0; padding: 0; }
-.text-button { padding: 0 8px; font-size: 12px; letter-spacing: 0.01em; }
+.icon-button { width: 24px; flex-shrink: 0; padding: 0; }
+.text-button { padding: 0 7px; font-size: 11.5px; letter-spacing: 0.01em; }
 .icon-button:hover,
 .text-button:hover {
-  background: var(--vscode-toolbar-hoverBackground, var(--diff-chip-bg));
+  background: var(--vscode-toolbar-hoverBackground, var(--diff-hover-bg));
   opacity: 1;
 }
 button[aria-pressed="true"] {
-  background: var(--vscode-toolbar-activeBackground, var(--diff-chip-bg));
+  background: var(--vscode-toolbar-activeBackground, var(--diff-active-bg));
   opacity: 1;
 }
 .separator {
-  height: 14px;
+  height: 12px;
   border-left: 1px solid var(--diff-divider);
   margin: 0 4px;
   flex-shrink: 0;
@@ -176,7 +176,7 @@ button[aria-pressed="true"] {
 }
 .file-dir {
   color: var(--vscode-descriptionForeground);
-  opacity: 0.78;
+  opacity: 0.72;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -192,9 +192,7 @@ button[aria-pressed="true"] {
   gap: 6px;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  padding: 1px 7px;
-  border-radius: 10px;
-  background: var(--diff-chip-bg);
+  padding: 0 4px;
   flex-shrink: 0;
 }
 .diff-stats:empty { display: none; }
@@ -203,62 +201,65 @@ button[aria-pressed="true"] {
 
 .counter {
   color: var(--vscode-descriptionForeground);
-  font-size: 11.5px;
+  opacity: 0.82;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   margin: 0 4px;
   flex-shrink: 0;
 }
 
-/* 版本标题条：与下方左右编辑器与中缝精确对齐 */
+/* 极简版本标题条：无多余框线，直接与左右编辑区对齐 */
 .diff-headings {
   display: grid;
   padding-left: var(--ruler-width);
   grid-template-columns: minmax(0, 1fr) var(--gutter-width) var(--bridge-width) var(--gutter-width) minmax(0, 1fr);
-  height: 26px;
+  height: 24px;
   flex-shrink: 0;
-  border-bottom: 1px solid var(--diff-divider);
+  border-bottom: 1px solid var(--diff-divider-subtle);
   background: var(--vscode-editor-background);
 }
 .revision {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
   overflow: hidden;
-  padding: 0 12px;
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--vscode-descriptionForeground);
 }
-#left-title { grid-column: 1 / 3; }
+#left-title {
+  grid-column: 1 / 3;
+  padding: 0 12px;
+}
 .bridge-heading {
   grid-column: 3 / 4;
-  border-left: 1px solid var(--diff-divider-subtle);
-  border-right: 1px solid var(--diff-divider-subtle);
 }
-#right-title { grid-column: 4 / 6; }
+#right-title {
+  grid-column: 4 / 6;
+  padding: 0 12px 0 calc(var(--gutter-width) + 14px);
+}
 
+.rev-icon {
+  font-size: 12px !important;
+  opacity: 0.56;
+  flex-shrink: 0;
+}
 .rev-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 17px;
-  padding: 0 6px;
-  border-radius: 4px;
-  background: var(--diff-chip-bg);
   color: var(--vscode-editor-foreground);
   font-family: var(--vscode-editor-font-family, monospace);
-  font-size: 10.5px;
-  opacity: 0.85;
+  font-size: 11px;
+  opacity: 0.80;
   flex-shrink: 0;
 }
 .rev-path {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  opacity: 0.78;
+  opacity: 0.56;
 }
 
-/* 主对比区：外侧概览条 + 左编辑器 + 左行号 + 中央连线桥 + 右行号 + 右编辑器 */
+/* 主对比区：外侧纤细概览条 + 左代码 + 中央一体行号曲线脊 + 右代码 */
 #diff-body {
   flex: 1;
   min-height: 0;
@@ -274,14 +275,13 @@ button[aria-pressed="true"] {
   overflow: hidden;
 }
 
-/* 左侧外缘纤细概览条（变更刻度 + 视口滑块，复刻 IDEA 左外侧导航条） */
+/* 左侧外缘纤细概览条（左缘 4px 变更刻度 + 柔和圆角滑块，复刻 IDEA 左外侧导航条） */
 .left-ruler {
   position: relative;
   width: var(--ruler-width);
   height: 100%;
   overflow: hidden;
   background: var(--vscode-editor-background);
-  border-right: 1px solid var(--diff-divider-subtle);
   cursor: pointer;
   user-select: none;
 }
@@ -292,11 +292,11 @@ button[aria-pressed="true"] {
 }
 #left-ruler-thumb {
   position: absolute;
-  left: 1px;
-  right: 1px;
+  left: 2px;
+  right: 2px;
   top: 0;
   height: 0;
-  border-radius: 4px;
+  border-radius: 3px;
   background: var(--diff-thumb-bg);
   pointer-events: none;
   transition: background-color 120ms ease;
@@ -306,7 +306,7 @@ button[aria-pressed="true"] {
   background: var(--diff-thumb-hover);
 }
 
-/* 中央两侧行号栏：夹在代码与贝塞尔连线桥之间，背景色块与发丝边无缝衔接 */
+/* 中央一体脊：仅在外缘与代码交界处各留一条极细分隔线，内部无多余竖框 */
 .center-gutter {
   position: relative;
   overflow: hidden;
@@ -345,15 +345,18 @@ button[aria-pressed="true"] {
   background: var(--diff-change-bg);
   box-shadow: inset 0 1px 0 0 var(--diff-change-border), inset 0 -1px 0 0 var(--diff-change-border);
 }
-.gutter-hunk.selected.inserted {
+.gutter-hunk.selected.inserted,
+.gutter-hunk.hovered.inserted {
   background: var(--diff-insert-bg-selected);
   box-shadow: inset 0 1px 0 0 var(--diff-insert-border-selected), inset 0 -1px 0 0 var(--diff-insert-border-selected);
 }
-.gutter-hunk.selected.deleted {
+.gutter-hunk.selected.deleted,
+.gutter-hunk.hovered.deleted {
   background: var(--diff-delete-bg-selected);
   box-shadow: inset 0 1px 0 0 var(--diff-delete-border-selected), inset 0 -1px 0 0 var(--diff-delete-border-selected);
 }
-.gutter-hunk.selected.changed {
+.gutter-hunk.selected.changed,
+.gutter-hunk.hovered.changed {
   background: var(--diff-change-bg-selected);
   box-shadow: inset 0 1px 0 0 var(--diff-change-border-selected), inset 0 -1px 0 0 var(--diff-change-border-selected);
 }
@@ -367,9 +370,12 @@ button[aria-pressed="true"] {
 .gutter-anchor.inserted { background: var(--diff-insert-border); }
 .gutter-anchor.deleted { background: var(--diff-delete-border); }
 .gutter-anchor.changed { background: var(--diff-change-border); }
-.gutter-anchor.selected.inserted { background: var(--diff-insert-border-selected); }
-.gutter-anchor.selected.deleted { background: var(--diff-delete-border-selected); }
-.gutter-anchor.selected.changed { background: var(--diff-change-border-selected); }
+.gutter-anchor.selected.inserted,
+.gutter-anchor.hovered.inserted { background: var(--diff-insert-border-selected); }
+.gutter-anchor.selected.deleted,
+.gutter-anchor.hovered.deleted { background: var(--diff-delete-border-selected); }
+.gutter-anchor.selected.changed,
+.gutter-anchor.hovered.changed { background: var(--diff-change-border-selected); }
 
 .gutter-line {
   position: absolute;
@@ -377,40 +383,40 @@ button[aria-pressed="true"] {
   right: 0;
   top: 0;
   text-align: right;
-  padding-right: 9px;
   color: var(--diff-gutter-fg);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   will-change: transform;
 }
+.left-gutter .gutter-line { padding-right: 7px; }
+.right-gutter .gutter-line { padding-right: 10px; }
 .gutter-line.active {
   color: var(--diff-gutter-active-fg);
 }
 
-/* 中央连线桥：仅绘制柔滑填充带 + 上下开放贝塞尔发丝边，绝不画竖向闭口边线 */
+/* 中央开放式贝塞尔连线通道：无竖向边墙，曲线自左行号平滑延展至右行号 */
 #bridge {
   position: relative;
   overflow: hidden;
-  border-left: 1px solid var(--diff-divider-subtle);
-  border-right: 1px solid var(--diff-divider-subtle);
   background: var(--vscode-editor-background);
 }
 #connections {
   display: block;
   width: 100%;
   height: 100%;
+  shape-rendering: geometricPrecision;
 }
 #connections .diff-link {
   cursor: pointer;
 }
 #connections .diff-ribbon {
   stroke: none;
-  transition: fill 100ms ease;
+  transition: fill 90ms ease;
 }
 #connections .diff-curve {
   fill: none;
   stroke-width: 1;
-  transition: stroke 100ms ease, stroke-width 100ms ease;
+  transition: stroke 90ms ease;
 }
 #connections .diff-link.inserted .diff-ribbon { fill: var(--diff-insert-bg); }
 #connections .diff-link.deleted .diff-ribbon { fill: var(--diff-delete-bg); }
@@ -420,27 +426,31 @@ button[aria-pressed="true"] {
 #connections .diff-link.changed .diff-curve { stroke: var(--diff-change-border); }
 
 #connections .diff-link:hover.inserted .diff-ribbon,
+#connections .diff-link.hovered.inserted .diff-ribbon,
 #connections .diff-link.selected.inserted .diff-ribbon { fill: var(--diff-insert-bg-selected); }
 #connections .diff-link:hover.deleted .diff-ribbon,
+#connections .diff-link.hovered.deleted .diff-ribbon,
 #connections .diff-link.selected.deleted .diff-ribbon { fill: var(--diff-delete-bg-selected); }
 #connections .diff-link:hover.changed .diff-ribbon,
+#connections .diff-link.hovered.changed .diff-ribbon,
 #connections .diff-link.selected.changed .diff-ribbon { fill: var(--diff-change-bg-selected); }
 
 #connections .diff-link:hover.inserted .diff-curve,
+#connections .diff-link.hovered.inserted .diff-curve,
 #connections .diff-link.selected.inserted .diff-curve { stroke: var(--diff-insert-border-selected); }
 #connections .diff-link:hover.deleted .diff-curve,
+#connections .diff-link.hovered.deleted .diff-curve,
 #connections .diff-link.selected.deleted .diff-curve { stroke: var(--diff-delete-border-selected); }
 #connections .diff-link:hover.changed .diff-curve,
+#connections .diff-link.hovered.changed .diff-curve,
 #connections .diff-link.selected.changed .diff-curve { stroke: var(--diff-change-border-selected); }
 
-#connections .diff-link.selected .diff-curve { stroke-width: 1.25; }
-
-/* Monaco 编辑区内的变更块：整行淡色底 + 首尾 1px 清晰发丝边 + 词级精细高亮 */
+/* Monaco 编辑区（同时覆盖代码区 view-overlays 与左边距 margin-view-overlays，彻底消除接缝断点） */
 .monaco-editor .diff-block.inserted { background: var(--diff-insert-bg); }
 .monaco-editor .diff-block.deleted { background: var(--diff-delete-bg); }
 .monaco-editor .diff-block.changed { background: var(--diff-change-bg); }
 
-/* 选中态装饰叠加在基础 .diff-block 上，使用增量透明度使合成效果与中缝/行号完全一致 */
+/* 选中态装饰叠加在基础 .diff-block 上，使用极轻微增量透明度使合成效果与行号/中缝完全一致 */
 .monaco-editor .diff-block.selected.inserted { background: var(--diff-insert-bg-boost); }
 .monaco-editor .diff-block.selected.deleted { background: var(--diff-delete-bg-boost); }
 .monaco-editor .diff-block.selected.changed { background: var(--diff-change-bg-boost); }
@@ -466,7 +476,7 @@ button[aria-pressed="true"] {
 .monaco-editor .diff-edge-both.selected.deleted { box-shadow: inset 0 1px 0 0 var(--diff-delete-border-selected), inset 0 -1px 0 0 var(--diff-delete-border-selected); }
 .monaco-editor .diff-edge-both.selected.changed { box-shadow: inset 0 1px 0 0 var(--diff-change-border-selected), inset 0 -1px 0 0 var(--diff-change-border-selected); }
 
-/* 0 行锚点发丝线：与中央曲线无缝对接 */
+/* 0 行锚点发丝线：通栏贯通左边距与代码区 */
 .monaco-editor .diff-anchor.inserted { box-shadow: inset 0 1px 0 0 var(--diff-insert-border); }
 .monaco-editor .diff-anchor.deleted { box-shadow: inset 0 1px 0 0 var(--diff-delete-border); }
 .monaco-editor .diff-anchor.changed { box-shadow: inset 0 1px 0 0 var(--diff-change-border); }
@@ -481,15 +491,15 @@ button[aria-pressed="true"] {
 .monaco-editor .diff-anchor.at-end.selected.deleted { box-shadow: inset 0 -1px 0 0 var(--diff-delete-border-selected); }
 .monaco-editor .diff-anchor.at-end.selected.changed { box-shadow: inset 0 -1px 0 0 var(--diff-change-border-selected); }
 
-/* 行内词级精细变更高亮（复刻 IDEA 修改块内的局部强调） */
+/* 行内词级精细变更高亮 */
 .monaco-editor .diff-inline.changed {
   background: var(--diff-change-inline);
   border-radius: 2px;
 }
 
-/* 隐藏左侧编辑器自身可能出现的概览线框，右侧保持纤细干净 */
 #original .decorationsOverviewRuler { display: none !important; }
 #modified .decorationsOverviewRuler { opacity: 0.92; }
+.monaco-editor .scrollbar .slider { border-radius: 4px; }
 
 .notice {
   position: absolute;
@@ -521,7 +531,7 @@ button[aria-pressed="true"] {
 }
 
 @media (max-width: 680px) {
-  :root { --bridge-width: 20px; --gutter-width: 34px; }
+  :root { --bridge-width: 18px; }
   .file-name, .diff-stats, .toolbar-end-sep { display: none; }
   .counter { flex: 1; text-align: right; }
   .rev-path { display: none; }

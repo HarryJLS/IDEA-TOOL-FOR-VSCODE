@@ -110,14 +110,22 @@ function tokenizeHunk(lines: readonly string[], start: number, end: number, igno
   return tokens;
 }
 
-function pushMergedSpan(spans: DiffInlineSpan[], token: InlineToken): void {
+function pushMergedSpan(spans: DiffInlineSpan[], token: InlineToken, lines: readonly string[]): void {
   if (token.newline || token.endColumn <= token.startColumn) return;
   const prev = spans[spans.length - 1];
-  if (prev && prev.line === token.line && prev.endColumn === token.startColumn) {
-    prev.endColumn = token.endColumn;
-  } else {
-    spans.push({ line: token.line, startColumn: token.startColumn, endColumn: token.endColumn });
+  if (prev && prev.line === token.line) {
+    if (prev.endColumn === token.startColumn) {
+      prev.endColumn = token.endColumn;
+      return;
+    }
+    // 同一行内两个变更词段之间若仅隔纯空白，合并为一段连续高亮，视觉更整洁（贴近 IDEA 词级高亮）
+    const gap = (lines[token.line] ?? '').slice(prev.endColumn, token.startColumn);
+    if (gap.length > 0 && /^[ \t]+$/.test(gap)) {
+      prev.endColumn = token.endColumn;
+      return;
+    }
   }
+  spans.push({ line: token.line, startColumn: token.startColumn, endColumn: token.endColumn });
 }
 
 /** 计算修改块（changed）内的词级精细差异，供 IDEA 风格行内高亮使用。 */
@@ -160,9 +168,9 @@ export function computeInlineDiffs(
         li++;
         ri++;
       } else if (op === 'delete') {
-        pushMergedSpan(original, leftTokens[li++]);
+        pushMergedSpan(original, leftTokens[li++], leftLines);
       } else {
-        pushMergedSpan(modified, rightTokens[ri++]);
+        pushMergedSpan(modified, rightTokens[ri++], rightLines);
       }
     }
     if (original.length || modified.length) {

@@ -75,6 +75,7 @@ let data: IdeaDiffData | undefined;
 let changes: DiffChange[] = [];
 let inlineChanges: DiffInlineChange[] = [];
 let selected = -1;
+let hovered = -1;
 let lastSide: 'original' | 'modified' = 'modified';
 let diffWorker: Worker | undefined;
 let computation = 0;
@@ -88,7 +89,7 @@ let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 let persistTimer: ReturnType<typeof setTimeout> | undefined;
 let leftModel: monaco.editor.ITextModel | undefined;
 let rightModel: monaco.editor.ITextModel | undefined;
-let currentGutterWidth = 40;
+let currentGutterWidth = 38;
 
 const baseOptions: monaco.editor.IStandaloneEditorConstructionOptions = {
   readOnly: true,
@@ -103,7 +104,7 @@ const baseOptions: monaco.editor.IStandaloneEditorConstructionOptions = {
   lineNumbers: 'off',
   lineNumbersMinChars: 0,
   lineDecorationsWidth: 12,
-  renderLineHighlight: 'line',
+  renderLineHighlight: 'none',
   renderValidationDecorations: 'off',
   occurrencesHighlight: 'off',
   selectionHighlight: true,
@@ -124,7 +125,7 @@ const original = monaco.editor.create(element('original'), {
 const modified = monaco.editor.create(element('modified'), {
   ...baseOptions,
   lineDecorationsWidth: 14,
-  overviewRulerLanes: 1,
+  overviewRulerLanes: 3,
   scrollbar: { vertical: 'auto', verticalScrollbarSize: 10, horizontalScrollbarSize: 8, useShadows: false },
 });
 
@@ -180,11 +181,16 @@ function applyTheme(): void {
       'editor.selectionBackground': color('editor-selectionBackground', light ? '#add6ff' : '#264f78'),
       'editor.inactiveSelectionBackground': color('editor-inactiveSelectionBackground', light ? '#e5ebf1' : '#3a3d41'),
       'editorCursor.foreground': color('editorCursor-foreground', light ? '#000000' : '#ffffff'),
-      'editor.lineHighlightBackground': color('editor-lineHighlightBackground', '#00000000'),
+      'editor.lineHighlightBackground': '#00000000',
       'editor.lineHighlightBorder': '#00000000',
       'editorWidget.background': color('editorWidget-background', light ? '#f3f3f3' : '#252526'),
       'editorWidget.border': color('editorWidget-border', '#454545'),
       'editor.findMatchBackground': color('editor-findMatchBackground', '#515c6a'),
+      'editorIndentGuide.background1': color('editorIndentGuide-background1', color('editorIndentGuide-background', light ? '#d3d3d366' : '#ffffff14')),
+      'editorIndentGuide.activeBackground1': color('editorIndentGuide-activeBackground1', color('editorIndentGuide-activeBackground', light ? '#93939388' : '#ffffff28')),
+      'editorBracketMatch.background': color('editorBracketMatch-background', '#00000000'),
+      'editorBracketMatch.border': color('editorBracketMatch-border', light ? '#b9b9b980' : '#88888855'),
+      'editorWhitespace.foreground': color('editorWhitespace-foreground', light ? '#3333332e' : '#e3e4e224'),
       'scrollbarSlider.background': color('scrollbarSlider-background', '#79797944'),
       'scrollbarSlider.hoverBackground': color('scrollbarSlider-hoverBackground', '#64646488'),
       'scrollbarSlider.activeBackground': color('scrollbarSlider-activeBackground', '#bfbfbf66'),
@@ -267,12 +273,11 @@ function updateGutterMetrics(): boolean {
   const maxLines = Math.max(leftModel?.getLineCount() ?? 1, rightModel?.getLineCount() ?? 1, 1);
   const digits = Math.max(2, String(maxLines).length);
   const charWidth = fontInfo.typicalHalfwidthCharacterWidth || Math.max(7, fontInfo.fontSize * 0.6);
-  const nextWidth = Math.max(36, Math.ceil(digits * charWidth + 18));
-  const gutterFontSize = Math.max(10, Math.round(fontInfo.fontSize * 0.92));
+  const nextWidth = Math.max(36, Math.ceil(digits * charWidth + 16));
 
   for (const gutter of [leftGutterEl, rightGutterEl]) {
     gutter.style.fontFamily = fontInfo.fontFamily;
-    gutter.style.fontSize = `${gutterFontSize}px`;
+    gutter.style.fontSize = `${fontInfo.fontSize}px`;
     gutter.style.lineHeight = `${lineHeight}px`;
   }
   if (nextWidth !== currentGutterWidth) {
@@ -323,27 +328,29 @@ function renderGutterSide(
     const start = isOriginal ? change.originalStart : change.modifiedStart;
     const end = isOriginal ? change.originalEnd : change.modifiedEnd;
     const kind = diffChangeKind(change);
-    const isSel = index === selected;
+    const stateCls = `${index === selected ? ' selected' : ''}${index === hovered ? ' hovered' : ''}`;
     const node = hunkPool[i];
     if (start === end) {
       const y = topOffset + start * lineHeight - scrollTop;
       const atEnd = start >= lineCount;
-      node.className = `gutter-anchor ${kind}${isSel ? ' selected' : ''}`;
+      node.className = `gutter-anchor ${kind}${stateCls}`;
       node.style.top = `${Math.round(atEnd ? y - 1 : y)}px`;
       node.style.height = '1px';
     } else {
-      const yTop = topOffset + start * lineHeight - scrollTop;
-      const yBot = topOffset + end * lineHeight - scrollTop;
-      node.className = `gutter-hunk ${kind}${isSel ? ' selected' : ''}`;
-      node.style.top = `${Math.round(yTop)}px`;
-      node.style.height = `${Math.max(1, Math.round(yBot - yTop))}px`;
+      const top = Math.round(topOffset + start * lineHeight - scrollTop);
+      const bot = Math.round(topOffset + end * lineHeight - scrollTop);
+      node.className = `gutter-hunk ${kind}${stateCls}`;
+      node.style.top = `${top}px`;
+      node.style.height = `${Math.max(1, bot - top)}px`;
     }
   }
 
+  // 新增/删除整文件的空侧不显示孤立的假行号 "1"
+  const emptySide = lineCount === 1 && model.getLineLength(1) === 0 && changes.length > 0;
   const firstLine = Math.max(0, Math.floor((scrollTop - topOffset) / lineHeight));
   const lastLine = Math.min(lineCount - 1, Math.ceil((scrollTop + height - topOffset) / lineHeight));
-  const count = lastLine >= firstLine ? lastLine - firstLine + 1 : 0;
-  const activeLine = editor.getPosition()?.lineNumber ?? -1;
+  const count = !emptySide && lastLine >= firstLine ? lastLine - firstLine + 1 : 0;
+  const activeLine = editor.hasTextFocus() ? (editor.getPosition()?.lineNumber ?? -1) : -1;
 
   syncPoolCount(linesContainer, linePool, count, 'gutter-line');
   for (let i = 0; i < count; i++) {
@@ -372,17 +379,19 @@ function drawLeftRuler(): void {
   ctx.clearRect(0, 0, width, height);
   if (!leftModel || !changes.length) return;
 
-  const totalLines = Math.max(1, leftModel.getLineCount());
+  // 与左侧滑块、右侧 Monaco OverviewRuler 使用同一 scrollHeight 坐标系，短文件下左右刻度严格对齐
+  const totalHeight = Math.max(1, original.getScrollHeight(), original.getLayoutInfo().height);
   const palette = rulerColors();
+  const markWidth = Math.max(3, Math.min(4, width - 5));
   for (const change of changes) {
     const kind = diffChangeKind(change);
     ctx.fillStyle = palette[kind];
-    const startRatio = change.originalStart / totalLines;
-    const endRatio = change.originalEnd / totalLines;
-    const y = Math.floor(startRatio * height);
-    const rawH = Math.ceil((endRatio - startRatio) * height);
+    const startPx = topAt(original, change.originalStart);
+    const endPx = topAt(original, change.originalEnd);
+    const y = Math.floor((startPx / totalHeight) * height);
+    const rawH = Math.ceil(((endPx - startPx) / totalHeight) * height);
     const h = change.originalStart === change.originalEnd ? 2 : Math.max(3, rawH);
-    ctx.fillRect(1, Math.min(height - h, Math.max(0, y)), Math.max(2, width - 2), h);
+    ctx.fillRect(1, Math.min(height - h, Math.max(0, y)), markWidth, h);
   }
 }
 
@@ -429,9 +438,8 @@ function drawFrame(): void {
 
   const leftLineCount = leftModel?.getLineCount() ?? 1;
   const rightLineCount = rightModel?.getLineCount() ?? 1;
-  const bound = (value: number) => Math.max(-height, Math.min(2 * height, value));
-  const cx1 = width * 0.46;
-  const cx2 = width * 0.54;
+  const bound = (value: number) => Math.max(-20000, Math.min(20000, value));
+  const cx = width * 0.5;
   const fragment = document.createDocumentFragment();
 
   for (const index of visible) {
@@ -452,25 +460,35 @@ function drawFrame(): void {
 
     const kind = diffChangeKind(change);
     const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    group.setAttribute('class', `diff-link ${kind}${index === selected ? ' selected' : ''}`);
+    group.setAttribute('class', `diff-link ${kind}${index === selected ? ' selected' : ''}${index === hovered ? ' hovered' : ''}`);
     group.dataset.index = String(index);
+
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+    if (kind === 'inserted') {
+      title.textContent = `新增 ${change.modifiedEnd - change.modifiedStart} 行（点击定位）`;
+    } else if (kind === 'deleted') {
+      title.textContent = `删除 ${change.originalEnd - change.originalStart} 行（点击定位）`;
+    } else {
+      title.textContent = `修改 ${change.originalEnd - change.originalStart} → ${change.modifiedEnd - change.modifiedStart} 行（点击定位）`;
+    }
+    group.appendChild(title);
 
     if (b > a || d > c) {
       const ribbon = document.createElementNS('http://www.w3.org/2000/svg', 'path');
       ribbon.setAttribute('class', 'diff-ribbon');
-      ribbon.setAttribute('d', `M0 ${a} C${cx1} ${a} ${cx2} ${c} ${width} ${c} L${width} ${d} C${cx2} ${d} ${cx1} ${b} 0 ${b} Z`);
+      ribbon.setAttribute('d', `M0 ${a} C${cx} ${a} ${cx} ${c} ${width} ${c} L${width} ${d} C${cx} ${d} ${cx} ${b} 0 ${b} Z`);
       group.appendChild(ribbon);
     }
 
     const topCurve = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     topCurve.setAttribute('class', 'diff-curve');
-    topCurve.setAttribute('d', `M0 ${aTop} C${cx1} ${aTop} ${cx2} ${cTop} ${width} ${cTop}`);
+    topCurve.setAttribute('d', `M0 ${aTop} C${cx} ${aTop} ${cx} ${cTop} ${width} ${cTop}`);
     group.appendChild(topCurve);
 
     if (!leftEmpty || !rightEmpty) {
       const bottomCurve = document.createElementNS('http://www.w3.org/2000/svg', 'path');
       bottomCurve.setAttribute('class', 'diff-curve');
-      bottomCurve.setAttribute('d', `M0 ${bBot} C${cx1} ${bBot} ${cx2} ${dBot} ${width} ${dBot}`);
+      bottomCurve.setAttribute('d', `M0 ${bBot} C${cx} ${bBot} ${cx} ${dBot} ${width} ${dBot}`);
       group.appendChild(bottomCurve);
     }
 
@@ -492,18 +510,20 @@ function buildHunkDecorations(
   const kind = diffChangeKind(change);
   const sel = isSelected ? ' selected' : '';
   const overviewRuler = !isOriginal && palette
-    ? { color: palette[kind], position: monaco.editor.OverviewRulerLane.Full }
+    ? { color: palette[kind], position: monaco.editor.OverviewRulerLane.Right }
     : undefined;
   const stickiness = monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges;
 
   if (start === end) {
     const line = Math.max(1, Math.min(lineCount, start + 1));
     const atEnd = start >= lineCount;
+    const cls = `diff-anchor ${kind}${atEnd ? ' at-end' : ''}${sel}`;
     return [{
       range: new monaco.Range(line, 1, line, 1),
       options: {
         isWholeLine: true,
-        className: `diff-anchor ${kind}${atEnd ? ' at-end' : ''}${sel}`,
+        className: cls,
+        marginClassName: cls,
         overviewRuler,
         stickiness,
       },
@@ -512,30 +532,35 @@ function buildHunkDecorations(
 
   const startLine = Math.max(1, Math.min(lineCount, start + 1));
   const endLine = Math.max(startLine, Math.min(lineCount, end));
+  const blockCls = `diff-block ${kind}${sel}`;
   const result: monaco.editor.IModelDeltaDecoration[] = [{
     range: new monaco.Range(startLine, 1, endLine, 1),
     options: {
       isWholeLine: true,
-      className: `diff-block ${kind}${sel}`,
+      className: blockCls,
+      marginClassName: blockCls,
       overviewRuler,
       stickiness,
     },
   }];
 
   if (startLine === endLine) {
+    const edgeCls = `diff-edge-both ${kind}${sel}`;
     result.push({
       range: new monaco.Range(startLine, 1, startLine, 1),
-      options: { isWholeLine: true, className: `diff-edge-both ${kind}${sel}`, stickiness },
+      options: { isWholeLine: true, className: edgeCls, marginClassName: edgeCls, stickiness },
     });
   } else {
+    const topCls = `diff-edge-top ${kind}${sel}`;
+    const botCls = `diff-edge-bottom ${kind}${sel}`;
     result.push(
       {
         range: new monaco.Range(startLine, 1, startLine, 1),
-        options: { isWholeLine: true, className: `diff-edge-top ${kind}${sel}`, stickiness },
+        options: { isWholeLine: true, className: topCls, marginClassName: topCls, stickiness },
       },
       {
         range: new monaco.Range(endLine, 1, endLine, 1),
-        options: { isWholeLine: true, className: `diff-edge-bottom ${kind}${sel}`, stickiness },
+        options: { isWholeLine: true, className: botCls, marginClassName: botCls, stickiness },
       },
     );
   }
@@ -599,13 +624,21 @@ function setFileName(filePath: string): void {
 }
 
 function setRevisionHeading(container: HTMLElement, rawLabel: string, filePath: string): void {
+  const cleanLabel = rawLabel.replace(/\s*·\s*只读$/, '');
+  const icon = document.createElement('span');
+  const iconKind = cleanLabel.startsWith('Working Tree')
+    ? 'codicon-file-code'
+    : cleanLabel === '空版本'
+      ? 'codicon-file'
+      : 'codicon-git-commit';
+  icon.className = `codicon ${iconKind} rev-icon`;
   const badge = document.createElement('span');
   badge.className = 'rev-badge';
-  badge.textContent = rawLabel.replace(/\s*·\s*只读$/, '');
+  badge.textContent = cleanLabel;
   const pathSpan = document.createElement('span');
   pathSpan.className = 'rev-path';
   pathSpan.textContent = filePath;
-  container.replaceChildren(badge, pathSpan);
+  container.replaceChildren(icon, badge, pathSpan);
   container.title = `${rawLabel} — ${filePath}`;
 }
 
@@ -626,7 +659,7 @@ function updateStats(): void {
   if (deleted > 0) {
     const delSpan = document.createElement('span');
     delSpan.className = 'stat-del';
-    delSpan.textContent = `-${deleted}`;
+    delSpan.textContent = `−${deleted}`;
     nodes.push(delSpan);
   }
   statsEl.replaceChildren(...nodes);
@@ -753,12 +786,47 @@ function layout(): void {
 const resizeObserver = new ResizeObserver(layout);
 resizeObserver.observe(element('diff-body'));
 
-// 点击中央贝塞尔连线块可直接跳转到对应变更
+function isChangeInView(index: number): boolean {
+  const change = changes[index];
+  if (!change) return false;
+  const check = (editor: monaco.editor.IStandaloneCodeEditor, start: number, end: number) => {
+    const top = editor.getScrollTop();
+    const height = editor.getLayoutInfo().height;
+    const yTop = topAt(editor, start);
+    const yBot = topAt(editor, Math.max(start + 1, end));
+    return yTop >= top + 8 && yBot <= top + height - 8;
+  };
+  return check(original, change.originalStart, change.originalEnd)
+    && check(modified, change.modifiedStart, change.modifiedEnd);
+}
+
+// 悬停/点击中央贝塞尔连线：两侧行号带联动高亮；已在视野内时原地选中不跳屏，否则平滑定位
+function setHovered(index: number): void {
+  if (index === hovered) return;
+  hovered = index;
+  scheduleDraw();
+}
+connectionsSvg.addEventListener('pointermove', event => {
+  const target = (event.target as Element | null)?.closest('.diff-link') as SVGGElement | null;
+  const idx = target?.dataset.index ? Number(target.dataset.index) : -1;
+  setHovered(Number.isInteger(idx) && idx >= 0 && idx < changes.length ? idx : -1);
+});
+connectionsSvg.addEventListener('pointerleave', () => setHovered(-1));
 connectionsSvg.addEventListener('click', event => {
   const target = (event.target as Element | null)?.closest('.diff-link') as SVGGElement | null;
   if (!target?.dataset.index) return;
   const idx = Number(target.dataset.index);
-  if (Number.isInteger(idx) && idx >= 0 && idx < changes.length) reveal(idx);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= changes.length) return;
+  if (isChangeInView(idx)) {
+    selected = idx;
+    decorateSelected();
+    updateCounter();
+    scheduleDraw();
+    persist();
+    vscode.postMessage({ type: 'position', id: requestId, selected });
+  } else {
+    reveal(idx);
+  }
 });
 
 // 点击中央行号定位对应行
@@ -880,6 +948,7 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       changes = [];
       inlineChanges = [];
       selected = -1;
+      hovered = -1;
       element('counter').textContent = '';
       element('diff-stats').replaceChildren();
       element('notice').hidden = true;
@@ -896,6 +965,7 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       changes = [];
       inlineChanges = [];
       selected = -1;
+      hovered = -1;
       syncing = true;
       if (isSame && leftModel && rightModel) {
         if (leftModel.getValue() !== message.original) leftModel.setValue(message.original);
