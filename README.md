@@ -2,7 +2,7 @@
 
 <p align="center"><img src="media/icon.png" alt="IDEA-tool-for-vscode" width="128"></p>
 
-在 VS Code 中提供 IntelliJ IDEA 风格的**运行 / 调试 / 构建**体验，并集成 **接口路由检索**与 JetBrains 风格的 **Git Log 提交图谱、Git Blame 与 Commit 工具窗口**。整合自 `vscode-starttool` 与 `vscode-gittool`，使用标准 VS Code 扩展 API 实现，支持多根工作区，仅在受信任的工作区运行。
+在 VS Code 中提供 IntelliJ IDEA 风格的**运行 / 调试 / 构建**体验，并集成**行号槽关联导航（实现类 / MyBatis & iBatis / 领域事件）**、**接口路由检索与一键复制**以及 JetBrains 风格的 **Git Log 提交图谱、Git Blame 与 Commit 工具窗口**。整合自 `vscode-starttool` 与 `vscode-gittool`，使用标准 VS Code 扩展 API 实现，支持多根工作区，仅在受信任的工作区运行。
 
 - 发布者：`Moxiao`（VS Code Marketplace）
 - 扩展 ID：`Moxiao.idea-tool-for-vscode`
@@ -48,14 +48,36 @@
 - 支持多语言：Java / Kotlin / Scala（包名 + 嵌套类型 + `#成员`）、Go（module + 包路径，含 `(*Type).Method` 指针接收者）、Rust（`crate::` 或 crate 名）、Python（模块路径）、C#、PHP、Ruby，以及 TypeScript / JavaScript / Vue 等语言（工作区相对文件路径 + `#符号`）。
 - 光标位于符号引用（方法调用、类型使用等）上时会自动解析到定义处；未安装对应语言服务时，Java / Kotlin 会退化为轻量文本解析，仍可复制所在类与方法。
 
-### 接口路由检索
+### 接口路由检索与一键复制
 
-- 按 `⌥⌘⇧F`（Windows / Linux `Ctrl+Alt+Shift+F`），或执行 **IDEA: 检索接口路由（Search Routes）**，打开路由检索窗口。`⌘⇧F` / `Ctrl+Shift+F` 继续使用 VS Code 原来的字符串搜索。
+- **路由一键复制 CodeLens**：在 Java / Kotlin（Spring、JAX-RS、Feign）、Go（Gin / Echo、Chi、Gorilla、net/http）、Python（FastAPI、Flask、Django）、Rust（Axum、Actix、Rocket）、TypeScript / JavaScript（NestJS、Express / Koa、Fastify、Hono、Next.js / Nuxt）的接口路由注册行正上方自动显示 **`$(copy) GET /api/v1/users/{id}`** CodeLens 按钮，左键单击即可复制完整路由（自动拼接类前缀、路由组、跨文件挂载及 `application.yml` / `application.properties` 的 `context-path` 或 NestJS `globalPrefix`）。
+  - 同一路径绑定多个方法（如 Rust `.route("/todos", get(..).post(..))`）自动合并展示；单行存在 3 个及以上不同路径时弹出列表选择。
+  - 可通过 `starttool.routeCodeLens.copyFormat` 切换仅复制路径（`path`，默认，便于直接粘贴至 Apifox / Postman / 前端代码）或同时复制方法与路径（`methodAndPath`），也支持通过命令面板执行 **IDEA: 复制接口路由（Copy Route）**。
+  - 非路由文件直接跳过，不触发全仓扫描；路由文件优先秒出单文件结果再异步补齐跨文件前缀。
+- **全局接口路由检索**：按 `⌥⌘⇧F`（Windows / Linux `Ctrl+Alt+Shift+F`），或执行 **IDEA: 检索接口路由（Search Routes）**，打开路由检索窗口。`⌘⇧F` / `Ctrl+Shift+F` 继续使用 VS Code 原来的字符串搜索。
 - 将分散声明的前缀与方法路径组合后搜索，例如 Spring 的 `@RequestMapping("/api/users")` + `@GetMapping("/{id}")` 可用 `/api/users/42` 找到；支持直接粘贴 `GET https://localhost:8080/api/users/42?name=test`，自动去除主机、查询参数与片段。
 - 支持请求方法、路由片段、控制器 / 处理函数名检索；显示完整路径、请求方法、框架和源文件位置，按回车跳到路由声明行，结果右侧按钮可复制请求方法与完整路由。
-- 支持 Java / Kotlin（Spring MVC、Feign、JAX-RS）、Go（Gin / Echo、Chi、Gorilla、net/http）、TypeScript / JavaScript（NestJS、Express / Koa、Fastify、Hono、Next.js / Nuxt 文件路由）、Python（FastAPI、Flask、Django）、Rust（Axum、Actix、Rocket）的常见静态路由声明；解析跨文件路由挂载、简单字符串常量，以及 Spring context-path / NestJS 全局前缀。
 - 首次打开时建立索引，后续复用未变化文件的解析结果；搜索窗口打开期间响应源码变更，包含未保存修改。支持多根工作区，沿用 `files.exclude` 与 `search.exclude` 中启用的排除模式，默认忽略依赖与构建目录；关闭窗口后停止监听。
 - 使用轻量静态解析，无需启动服务或安装语言服务。运行时生成的路由、复杂表达式与自定义框架注册方式可能无法识别；配置类中的前缀以源码默认值为准，不读取运行时环境变量。单文件大小上限为 1 MiB，达到文件 / 结果上限时会在窗口标题提示。
+
+### 行号槽关联导航（实现类 / MyBatis & iBatis / 领域事件）
+
+在编辑器左侧行号槽展示 JetBrains 风格 SVG 图标，并提供行尾内联提示、悬浮弹窗链接、行号槽右键菜单与快捷键双向跳转，无需启动外部服务或额外后台轮询：
+
+- **实现类与方法重写双向跳转**（Java、Kotlin、TypeScript、Rust）：
+  - 接口 / Trait / 抽象方法展示绿色 **`I↓`** 图标，父类 / 非抽象方法展示绿色 **`O↓`** 图标，实现类 / 子类及对应方法展示蓝色 **`I↑` / `O↑`** 图标。
+  - 支持多层传递继承（`Interface → AbstractClass → ConcreteClass`）与 Java / Kotlin 方法参数个数重载区分。
+- **Java MyBatis 3 & iBatis 2 双向跳转**（专注纯导航，不含多余的 SQL 编译或校验功能）：
+  - **MyBatis 3（`<mapper namespace>`）**：Java Mapper 接口与方法（含继承父 Mapper 接口的方法） ↔ XML `namespace` 与 `<select/insert/update/delete>`，左侧显示青色鱼形图标 **`↓`/`↑`**。
+  - **iBatis 2（`<sqlMap namespace>`）**：支持 `<select/insert/update/delete/statement/procedure>`、DAO 类/接口映射，以及 `SqlMapClientTemplate` / `SqlMapClient` / `SqlSession` 字符串调用（含 `"OrderDAO.selectById"`、`NAMESPACE + ".archiveOld"`、`getStatementName(...)`）与 XML 双向互跳。
+  - XML 内部 `⌘/Ctrl + 点击`（或 `F12`）支持 `<include refid>` ↔ `<sql>`、`resultMap` / `extends` ↔ `<resultMap>`、`parameterMap` ↔ `<parameterMap>`。
+- **领域事件 / Event 发布 ↔ 监听双向互跳**（Java、Kotlin）：
+  - **发布侧**（橙色闪电 **`⚡→`**）：识别 `publishEvent`、`publishDomainEvent`、`publish`、`post`、`fire`、`fireAsync`、`emit`、`dispatch`、`raise`、`registerEvent` 等常见发事件调用，自动解析 `new Event(...)`、`Event.of(...)`、`Event.builder()...build()`、局部变量 / `var` / 增强 `for` 循环变量 / 参数 / 字段类型，直接跳到所有监听方法（仅在存在对应监听方法时展示，避免普通 `.post()` 误报）。
+  - **监听侧**（紫色闪电 **`⚡←`**）：识别 Spring `@EventListener`、`@TransactionalEventListener`（含 `classes = X.class`）、`ApplicationListener<E>` / `DomainEventListener<E>`、Guava `@Subscribe`、CDI `@Observes` / `@ObservesAsync`、`@EventHandler` / `@DomainEventHandler` 等，支持事件父类 / 子类多态匹配，反向跳回所有发布位置。
+- **交互方式**：
+  - **行尾内联提示**（如 `1 个实现`、`→ MyBatis XML`、`2 个事件监听`，`starttool.navigationInlayHints`）：按 `⌘/Ctrl + 点击` 或悬停点击跳转。
+  - **悬浮弹窗 & 行号槽右键 / 快捷键**：悬停在图标对应符号上可直接单击目标链接；右键行号槽选择 **IDEA: 跳转到关联目标**，或按 `⌥⌘⇧B`（Windows / Linux `Ctrl+Alt+Shift+B`）；同时接入原生 `⌘F12`（仅补充 MyBatis/iBatis 与事件目标，不与官方 LSP 重复）。
+  - **可选单击 CodeLens**：习惯在代码行上方直接左键单击跳转的用户可在设置中开启 `starttool.navigationCodeLens`。
 
 ### Git Log、Blame 与 Commit
 
@@ -81,7 +103,9 @@
 | 停止 / 终止进程 | `⌘F2` | `Ctrl+F2` |
 | 复制引用 | `⌥⌘⇧C` | `Ctrl+Alt+Shift+C` |
 | 检索接口路由 | `⌥⌘⇧F` | `Ctrl+Alt+Shift+F` |
+| 跳转到关联目标（实现 / MyBatis / 事件） | `⌥⌘⇧B` | `Ctrl+Alt+Shift+B` |
 | 上一个 / 下一个更改（diff 内） | `⇧F7` / `F7`、`⇧⌥F5` / `⌥F5` | 同左 |
+| 跳转到源文件（diff 内） | `F4` | `F4` |
 
 ## 配置项
 
@@ -89,6 +113,11 @@
 | --- | --- | --- |
 | `starttool.autoDiscover` | `true` | 自动识别项目启动入口 |
 | `starttool.gutterIcons` | `true` | 显示入口 CodeLens |
+| `starttool.navigationGutterIcons` | `true` | 在行号槽显示实现类/重写、MyBatis/iBatis 和事件监听图标及悬浮跳转 |
+| `starttool.navigationInlayHints` | `true` | 在行尾显示内联关联提示（如「1 个实现」「→ MyBatis XML」「2 个事件监听」） |
+| `starttool.navigationCodeLens` | `false` | 在关联行上方额外显示可直接单击跳转的 CodeLens |
+| `starttool.routeCodeLens.enabled` | `true` | 在 Web 接口路由注册行上方显示一键复制完整路由的 CodeLens 按钮 |
+| `starttool.routeCodeLens.copyFormat` | `"path"` | 路由复制格式：`path`（仅完整路径）或 `methodAndPath`（方法 + 完整路径） |
 | `starttool.python` | `"python3"` | 运行 Python 使用的解释器路径 |
 | `starttool.toolchainPaths` | `{}` | 全局自定义工具链路径 |
 | `starttool.routeSearch.maxFiles` | `20000` | 路由检索最多索引的文件数 |

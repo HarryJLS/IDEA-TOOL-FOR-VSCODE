@@ -496,6 +496,8 @@ test("every contributed command in package.json is registered in extension sourc
   const srcFiles = [
     "src/extension.ts",
     "src/routeSearchCommand.ts",
+    "src/routeCodeLens.ts",
+    "src/codeNavController.ts",
     "src/starttoolExtension.ts",
     "src/gitJetLogExtension.ts",
     "src/provider/gitBlameProvider.ts",

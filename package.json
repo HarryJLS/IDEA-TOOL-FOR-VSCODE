@@ -2,7 +2,7 @@
   "name": "idea-tool-for-vscode",
   "displayName": "IDEA-tool-for-vscode",
   "description": "IDEA 风格的一体化开发工具集：启动配置与入口识别（Java/Go/Rust/Python/TS/Vue/React）、工具链选择、构建与依赖窗口、IDEA 调试台，以及 Git Log 提交图谱、Git Blame 与 Commit 工具窗口。",
-  "version": "1.0.17",
+  "version": "1.0.18",
   "publisher": "Moxiao",
   "author": {
     "name": "Moxiao"
@@ -90,6 +90,18 @@
         "title": "检索接口路由（Search Routes）",
         "category": "IDEA",
         "icon": "$(search)"
+      },
+      {
+        "command": "starttool.copyRoute",
+        "title": "复制接口路由（Copy Route）",
+        "category": "IDEA",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "starttool.navigateRelated",
+        "title": "跳转到关联目标（实现 / MyBatis / 事件）",
+        "category": "IDEA",
+        "icon": "$(go-to-file)"
       },
       {
         "command": "starttool.select",
@@ -332,6 +344,11 @@
           "group": "1_starttool@2"
         },
         {
+          "command": "starttool.navigateRelated",
+          "when": "resourceScheme == file",
+          "group": "1_starttool@3"
+        },
+        {
           "command": "starttool.copyReference",
           "when": "resourceScheme == file",
           "group": "9_cutcopypaste@10"
@@ -357,6 +374,11 @@
           "command": "starttool.debugFileEntry",
           "when": "starttool.hasFileEntry",
           "group": "1_starttool@2"
+        },
+        {
+          "command": "starttool.navigateRelated",
+          "when": "resourceScheme == file",
+          "group": "1_starttool@3"
         },
         {
           "command": "gitJetLog.toggleBlame",
@@ -520,6 +542,12 @@
         "key": "ctrl+alt+shift+f",
         "mac": "cmd+alt+shift+f",
         "when": "workspaceFolderCount > 0 && isWorkspaceTrusted"
+      },
+      {
+        "command": "starttool.navigateRelated",
+        "key": "ctrl+alt+shift+b",
+        "mac": "cmd+alt+shift+b",
+        "when": "editorTextFocus && workspaceFolderCount > 0 && isWorkspaceTrusted"
       }
     ],
     "configuration": [
@@ -535,6 +563,21 @@
             "type": "boolean",
             "default": true,
             "description": "在入口上方显示可点击的运行、调试和编辑配置 CodeLens。"
+          },
+          "starttool.navigationGutterIcons": {
+            "type": "boolean",
+            "default": true,
+            "description": "在编辑器行号槽显示实现类/重写、MyBatis/iBatis 和事件发布/监听的 IDEA 风格图标及悬浮点击跳转。"
+          },
+          "starttool.navigationInlayHints": {
+            "type": "boolean",
+            "default": true,
+            "description": "在行尾显示内联跳转提示（如「1 个实现」「→ MyBatis XML」「2 个事件监听」），支持悬浮点击或 Cmd/Ctrl+点击跳转。"
+          },
+          "starttool.navigationCodeLens": {
+            "type": "boolean",
+            "default": false,
+            "description": "在关联行上方额外显示可直接单击跳转的 CodeLens。"
           },
           "starttool.python": {
             "type": "string",
@@ -595,6 +638,24 @@
       {
         "title": "IDEA Tool · 路由检索",
         "properties": {
+          "starttool.routeCodeLens.enabled": {
+            "type": "boolean",
+            "default": true,
+            "description": "在 Java、Go、Python、Rust、TypeScript/JS 接口路由注册行上方显示一键复制完整路由的 CodeLens 按钮。"
+          },
+          "starttool.routeCodeLens.copyFormat": {
+            "type": "string",
+            "enum": [
+              "path",
+              "methodAndPath"
+            ],
+            "enumDescriptions": [
+              "仅复制完整路径（例如 /api/v1/users/{id}）",
+              "复制请求方法与完整路径（例如 GET /api/v1/users/{id}）"
+            ],
+            "default": "path",
+            "description": "点击路由 CodeLens 按钮时复制到剪贴板的格式。"
+          },
           "starttool.routeSearch.maxFiles": {
             "type": "integer",
             "default": 20000,

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.18
+
+### 新增
+
+- **IDEA 风格行号槽关联导航（实现类 / MyBatis & iBatis / 领域事件）**：
+  - **实现类与方法重写双向跳转**（Java、Kotlin、TypeScript、Rust）：行号槽显示绿色 `I↓` / `O↓` 与蓝色 `I↑` / `O↑` 图标，支持多层传递继承与重载参数区分
+  - **Java MyBatis 3 & iBatis 2 双向跳转**：支持 `<mapper namespace>` 与 `<sqlMap namespace>`、Java Mapper / DAO 方法（含父接口继承）与 XML 语句双向跳转，支持 `SqlMapClientTemplate` / `SqlMapClient` / `SqlSession` 字符串及常量拼接调用，以及 XML 内部 `<include refid>` / `resultMap` / `extends` / `parameterMap` 跳转（不含多余的 SQL 编译或校验功能）
+  - **领域事件发布 ↔ 监听双向互跳**（Java、Kotlin）：支持 Spring `@EventListener` / `@TransactionalEventListener` / `ApplicationListener<E>`、Guava `@Subscribe`、CDI `@Observes`、`@EventHandler` 等监听方式及事件继承多态匹配，行号槽显示橙/紫闪电图标
+  - 提供行尾内联提示（`starttool.navigationInlayHints`）、悬浮直跳链接、行号槽右键菜单 / `Cmd+Alt+Shift+B`（`Ctrl+Alt+Shift+B`）快捷键以及可选单击 CodeLens（`starttool.navigationCodeLens`）；`Cmd+F12` 仅补充 MyBatis/iBatis 与事件目标，避免与官方语言服务重复
+- **Web 接口路由一键复制 CodeLens**：
+  - 在 Java / Kotlin、Go、Python、Rust、TypeScript / JavaScript 的接口路由注册行上方显示 `$(copy)` CodeLens 按钮，左键单击即可复制完整接口路由（自动拼接类前缀、路由组、跨文件挂载与 `context-path` / `globalPrefix`）
+  - 新增 `starttool.copyRoute` 命令及 `starttool.routeCodeLens.enabled` / `starttool.routeCodeLens.copyFormat`（`path` / `methodAndPath`）配置项
+
 ## 1.0.17
 
 ### 新增
