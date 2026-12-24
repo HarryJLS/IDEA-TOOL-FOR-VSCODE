@@ -228,17 +228,54 @@ export class DebugPanel
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
 <style nonce="${nonce}">
+:root {
+  --dbg-border: var(--vscode-panel-border, rgba(255, 255, 255, 0.09));
+  --dbg-border-soft: rgba(255, 255, 255, 0.07);
+  --dbg-surface: rgba(255, 255, 255, 0.03);
+  --dbg-surface-hover: var(--vscode-toolbar-hoverBackground, rgba(255, 255, 255, 0.08));
+  --dbg-input-bg: rgba(12, 15, 22, 0.42);
+  --dbg-input-focus: rgba(12, 15, 22, 0.64);
+  --dbg-accent: var(--vscode-focusBorder, #4b8bff);
+  --dbg-fg: var(--vscode-foreground, #d0d3d9);
+  --dbg-dim: var(--vscode-descriptionForeground, #8b919a);
+  --dbg-sel-bg: rgba(53, 116, 240, 0.28);
+  --dbg-sel-fg: #f4f8ff;
+}
+body.vscode-light {
+  --dbg-border-soft: rgba(15, 23, 42, 0.08);
+  --dbg-surface: rgba(15, 23, 42, 0.03);
+  --dbg-input-bg: rgba(255, 255, 255, 0.85);
+  --dbg-input-focus: #ffffff;
+  --dbg-sel-bg: rgba(53, 116, 240, 0.16);
+  --dbg-sel-fg: #0f254a;
+}
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; padding: 0; overflow: hidden; }
+html { background: transparent; }
 body {
   display: flex;
   flex-direction: column;
-  font-family: var(--vscode-font-family);
-  font-size: var(--vscode-font-size, 13px);
-  color: var(--vscode-foreground);
+  font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: 12px;
+  color: var(--dbg-fg);
   background: var(--vscode-panel-background, var(--vscode-editor-background));
+  -webkit-font-smoothing: antialiased;
+}
+button {
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+}
+button:focus-visible {
+  box-shadow: 0 0 0 2px rgba(75, 139, 255, 0.45);
 }
 .hidden { display: none !important; }
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(140, 150, 168, 0.22); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(140, 150, 168, 0.4); }
 
 /* --- IDEA Debug Toolbar --- */
 .toolbar {
@@ -246,11 +283,11 @@ body {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px 6px;
-  min-height: 34px;
-  padding: 3px 10px;
-  border-bottom: 1px solid var(--vscode-panel-border);
-  background: var(--vscode-sideBar-background);
+  gap: 4px 8px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--dbg-border);
+  background: var(--dbg-surface);
 }
 .actions {
   display: flex;
@@ -265,83 +302,127 @@ body {
   height: 26px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
-  color: var(--vscode-foreground);
+  color: var(--dbg-fg);
   cursor: pointer;
+  transition: background-color 0.12s ease, transform 0.1s ease, opacity 0.12s ease;
 }
 .tool-btn:hover:not(:disabled) {
-  background: var(--vscode-toolbar-hoverBackground);
+  background: var(--dbg-surface-hover);
+}
+.tool-btn:active:not(:disabled) {
+  transform: scale(0.93);
 }
 .tool-btn:disabled {
-  opacity: 0.35;
+  opacity: 0.3;
   cursor: default;
 }
 .tool-btn.pressed {
-  background: var(--vscode-list-activeSelectionBackground);
-  color: var(--vscode-list-activeSelectionForeground);
+  background: var(--dbg-sel-bg);
+  color: var(--dbg-sel-fg);
+  box-shadow: inset 0 0 0 1px rgba(92, 155, 255, 0.45);
 }
 .sep {
   width: 1px;
-  height: 16px;
+  height: 15px;
   margin: 0 4px;
-  background: var(--vscode-panel-border);
+  background: var(--dbg-border);
+  opacity: 0.85;
 }
 .tabs {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 3px;
-  margin-left: 4px;
+  gap: 2px;
+  height: 36px;
+  margin-left: 2px;
 }
 .tab-btn {
-  height: 24px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 36px;
   padding: 0 10px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 0;
   background: transparent;
-  color: var(--vscode-descriptionForeground);
+  color: var(--dbg-dim);
   font: inherit;
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+  transition: color 0.14s ease;
 }
 .tab-btn:hover {
-  background: var(--vscode-toolbar-hoverBackground);
-  color: var(--vscode-foreground);
+  color: var(--dbg-fg);
 }
 .tab-btn.active {
-  background: var(--vscode-list-inactiveSelectionBackground);
-  color: var(--vscode-foreground);
+  color: var(--dbg-fg);
   font-weight: 600;
+}
+.tab-btn.active::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--dbg-accent);
 }
 .spacer { flex: 1; }
 .status-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11.5px;
-  color: var(--vscode-descriptionForeground);
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid var(--dbg-border-soft);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--dbg-dim);
   white-space: nowrap;
+}
+body.vscode-light .status-pill {
+  background: rgba(15, 23, 42, 0.05);
 }
 .dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--vscode-descriptionForeground);
+  background: var(--dbg-dim);
+  flex: none;
 }
-.dot.running { background: #59a869; }
-.dot.paused { background: #e2a43b; }
+.dot.running {
+  background: #57c278;
+  box-shadow: 0 0 0 3px rgba(87, 194, 120, 0.22);
+}
+.dot.paused {
+  background: #f0b144;
+  box-shadow: 0 0 0 3px rgba(240, 177, 68, 0.24);
+}
 .text-btn {
-  border: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  border: 1px solid transparent;
   background: transparent;
-  color: var(--vscode-textLink-foreground);
+  color: var(--vscode-textLink-foreground, #68aef8);
   font: inherit;
   font-size: 11.5px;
-  padding: 3px 6px;
-  border-radius: 3px;
+  font-weight: 500;
+  padding: 0 8px;
+  border-radius: 5px;
   cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 .text-btn:hover {
-  background: var(--vscode-toolbar-hoverBackground);
+  background: var(--dbg-surface-hover);
+  border-color: var(--dbg-border-soft);
 }
 
 /* --- Main Views --- */
@@ -358,83 +439,172 @@ body {
   display: flex;
 }
 .pane-left {
-  width: 34%;
-  min-width: 170px;
-  max-width: 65%;
+  width: 32%;
+  min-width: 190px;
+  max-width: 60%;
   display: flex;
   flex-direction: column;
   min-height: 0;
+  background: rgba(0, 0, 0, 0.06);
+}
+body.vscode-light .pane-left {
+  background: rgba(15, 23, 42, 0.015);
 }
 .split-handle {
-  width: 4px;
+  position: relative;
+  width: 5px;
   cursor: col-resize;
   background: transparent;
-  border-left: 1px solid var(--vscode-panel-border);
   flex: none;
 }
-.split-handle:hover {
-  background: var(--vscode-focusBorder);
+.split-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: var(--dbg-border);
+  transition: background-color 0.15s ease, width 0.15s ease, left 0.15s ease;
+}
+.split-handle:hover::after {
+  left: 1px;
+  width: 3px;
+  background: var(--dbg-accent);
 }
 .pane-right {
   flex: 1;
-  min-width: 200px;
+  min-width: 220px;
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
+.pane-subhead {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--dbg-border);
+  background: var(--dbg-surface);
+}
+.subhead-label {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--dbg-dim);
+}
 .thread-header {
   flex: none;
-  padding: 5px 8px;
-  border-bottom: 1px solid var(--vscode-panel-border);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--dbg-border);
+  background: var(--dbg-surface);
 }
 select, input {
-  color: var(--vscode-input-foreground);
-  background: var(--vscode-input-background);
-  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
-  border-radius: 4px;
-  padding: 4px 7px;
+  color: var(--vscode-input-foreground, var(--dbg-fg));
+  background: var(--dbg-input-bg);
+  border: 1px solid var(--vscode-input-border, var(--dbg-border));
+  border-radius: 6px;
+  height: 25px;
+  padding: 0 8px;
   font: inherit;
+  font-size: 11.5px;
+  outline: none;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
 }
-select { width: 100%; }
+select:focus, input:focus {
+  border-color: var(--dbg-accent);
+  background: var(--dbg-input-focus);
+  box-shadow: 0 0 0 2px rgba(75, 139, 255, 0.16);
+}
+select {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  cursor: pointer;
+}
+select option {
+  background: var(--vscode-dropdown-background, #23262e);
+  color: var(--vscode-dropdown-foreground, var(--dbg-fg));
+}
 
 .frames {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 4px;
+  padding: 6px;
+}
+.frames:empty::after {
+  content: "暂无调用栈帧";
+  display: block;
+  padding: 20px 10px;
+  text-align: center;
+  color: var(--dbg-dim);
+  opacity: 0.65;
+  font-size: 11.5px;
 }
 .frame {
+  position: relative;
   display: flex;
-  align-items: baseline;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
   width: 100%;
-  padding: 4px 8px;
+  height: 26px;
+  padding: 0 9px;
+  margin-bottom: 1px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 5px;
   background: transparent;
-  color: var(--vscode-foreground);
+  color: var(--dbg-fg);
   font: inherit;
   font-size: 12px;
   text-align: left;
   cursor: pointer;
+  transition: background-color 0.1s ease;
 }
-.frame:hover { background: var(--vscode-list-hoverBackground); }
+.frame:hover { background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.06)); }
 .frame.selected {
-  background: var(--vscode-list-activeSelectionBackground);
-  color: var(--vscode-list-activeSelectionForeground);
+  background: var(--dbg-sel-bg);
+  color: var(--dbg-sel-fg);
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px rgba(92, 155, 255, 0.4);
 }
-.frame.library .frame-name { opacity: 0.6; }
+.frame.selected::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--dbg-accent);
+}
+.frame.library .frame-name { opacity: 0.52; }
 .frame-name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11.5px;
 }
 .frame-file {
   flex: none;
-  font-size: 11px;
-  opacity: 0.72;
+  font-size: 10.5px;
+  color: var(--dbg-dim);
+  font-variant-numeric: tabular-nums;
+}
+.frame.selected .frame-file {
+  color: var(--dbg-sel-fg);
+  opacity: 0.85;
 }
 
 .eval-bar {
@@ -442,59 +612,99 @@ select { width: 100%; }
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 8px;
-  border-bottom: 1px solid var(--vscode-panel-border);
+  height: 36px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--dbg-border);
+  background: var(--dbg-surface);
 }
 .eval-bar input {
   flex: 1;
   min-width: 60px;
-  font-family: var(--vscode-editor-font-family);
-  font-size: 12px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 11.5px;
 }
 .small-btn {
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 4px;
-  background: var(--vscode-button-secondaryBackground);
-  color: var(--vscode-button-secondaryForeground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 10px;
+  border: 1px solid var(--dbg-border-soft);
+  border-radius: 6px;
+  background: var(--vscode-button-secondaryBackground, rgba(255, 255, 255, 0.08));
+  color: var(--vscode-button-secondaryForeground, var(--dbg-fg));
   font: inherit;
   font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
 }
-.small-btn:hover { background: var(--vscode-button-secondaryHoverBackground); }
+.small-btn:hover {
+  background: var(--vscode-button-secondaryHoverBackground, rgba(255, 255, 255, 0.14));
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.small-btn:active { transform: scale(0.96); }
+.small-btn.accent {
+  background: rgba(75, 139, 255, 0.22);
+  border: 1px solid rgba(75, 139, 255, 0.45);
+  color: #cfe1ff;
+}
+.small-btn.accent:hover {
+  background: rgba(75, 139, 255, 0.34);
+  border-color: rgba(110, 165, 255, 0.65);
+}
+body.vscode-light .small-btn.accent {
+  background: rgba(53, 116, 240, 0.12);
+  border-color: rgba(53, 116, 240, 0.35);
+  color: #174ea6;
+}
 
 .vars-scroll {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 6px 10px;
+  padding: 8px 12px 14px;
 }
 .scope {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--vscode-descriptionForeground);
-  padding: 6px 0 3px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--dbg-dim);
+  padding: 8px 4px 4px;
+  margin-top: 2px;
   text-transform: uppercase;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.06em;
+  border-bottom: 1px solid var(--dbg-border-soft);
+  margin-bottom: 4px;
 }
 .var-row {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 4px;
-  border-radius: 3px;
-  font-family: var(--vscode-editor-font-family);
+  gap: 5px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  font-family: var(--vscode-editor-font-family, monospace);
   font-size: 12px;
   line-height: 1.5;
+  transition: background-color 0.1s ease;
 }
-.var-row:hover { background: var(--vscode-list-hoverBackground); }
+.var-row:hover { background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.06)); }
 .var-row:hover .var-actions { opacity: 1; }
-.var-name { color: var(--vscode-debugTokenExpression-name, #9cdcfe); }
-.var-type { color: var(--vscode-descriptionForeground); font-size: 11px; }
-.var-eq { color: var(--vscode-descriptionForeground); }
+.var-name { color: var(--vscode-debugTokenExpression-name, #9cdcfe); font-weight: 500; }
+.var-type {
+  color: var(--dbg-dim);
+  font-size: 10.5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.var-eq { color: var(--dbg-dim); opacity: 0.7; }
 .var-val {
-  color: var(--vscode-debugTokenExpression-value, var(--vscode-foreground));
+  color: var(--vscode-debugTokenExpression-value, var(--dbg-fg));
   word-break: break-word;
   white-space: pre-wrap;
 }
@@ -504,31 +714,66 @@ select { width: 100%; }
 .var-actions {
   margin-left: auto;
   display: inline-flex;
-  gap: 2px;
+  gap: 3px;
   opacity: 0;
+  transition: opacity 0.12s ease;
 }
 .var-mini {
-  border: 0;
-  background: transparent;
-  color: var(--vscode-descriptionForeground);
+  border: 1px solid var(--dbg-border-soft);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--dbg-dim);
   cursor: pointer;
-  padding: 0 4px;
-  font-size: 11px;
+  padding: 1px 6px;
+  font-family: var(--vscode-font-family, sans-serif);
+  font-size: 10.5px;
 }
-.var-mini:hover { color: var(--vscode-foreground); }
-details { margin-left: 10px; }
+.var-mini:hover { color: var(--dbg-fg); background: var(--dbg-surface-hover); }
+details {
+  margin-left: 10px;
+  padding-left: 8px;
+  border-left: 1px solid var(--dbg-border-soft);
+}
 details > summary { cursor: pointer; list-style-position: outside; }
 details > summary > .var-row { display: inline-flex; width: calc(100% - 14px); }
 
+/* Centered Idle Empty State Card */
 .empty-state {
-  padding: 24px 16px;
-  color: var(--vscode-descriptionForeground);
-  font-size: 12.5px;
-  line-height: 1.6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  max-width: 360px;
+  margin: 28px auto;
+  padding: 20px 24px;
+  border-radius: 10px;
+  background: rgba(20, 24, 34, 0.36);
+  border: 1px solid var(--dbg-border-soft);
+  color: var(--dbg-dim);
+  font-size: 12px;
+  line-height: 1.65;
+  backdrop-filter: blur(8px);
+}
+body.vscode-light .empty-state {
+  background: rgba(255, 255, 255, 0.7);
+}
+.empty-state::before {
+  content: "";
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: rgba(87, 194, 120, 0.14) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M8 2.2c1.38 0 2.5 1.12 2.5 2.5v.3h-5v-.3c0-1.38 1.12-2.5 2.5-2.5Z' stroke='%2357c278' stroke-width='1.3'/%3E%3Crect x='4.5' y='5' width='7' height='8.5' rx='3.5' fill='%2357c278' fill-opacity='0.22' stroke='%2357c278' stroke-width='1.3'/%3E%3Cpath d='M2 5.2 4.5 6.5M14 5.2 11.5 6.5M1.5 9.2H4.5M11.5 9.2H14.5M2.2 13 4.8 11.6M13.8 13 11.2 11.6' stroke='%2357c278' stroke-width='1.2' stroke-linecap='round'/%3E%3C/svg%3E") center/18px 18px no-repeat;
+  border: 1px solid rgba(87, 194, 120, 0.28);
 }
 .error-msg {
-  padding: 6px 10px;
-  color: var(--vscode-errorForeground);
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: rgba(224, 82, 82, 0.12);
+  border: 1px solid rgba(224, 82, 82, 0.35);
+  color: var(--vscode-errorForeground, #f48771);
   font-size: 12px;
 }
 
@@ -544,101 +789,116 @@ details > summary > .var-row { display: inline-flex; width: calc(100% - 14px); }
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  border-bottom: 1px solid var(--vscode-panel-border);
+  height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--dbg-border);
+  background: var(--dbg-surface);
 }
 .console-bar input {
-  width: 200px;
-  font-size: 12px;
-  padding: 3px 7px;
+  width: 240px;
+  font-size: 11.5px;
 }
 .console-output {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 8px 12px;
-  font-family: var(--vscode-editor-font-family);
-  font-size: var(--vscode-editor-font-size, 12.5px);
-  line-height: 1.5;
-  background: var(--vscode-editor-background);
+  padding: 10px 14px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: var(--vscode-editor-font-size, 12px);
+  line-height: 1.55;
+  background: rgba(0, 0, 0, 0.12);
   white-space: pre;
   user-select: text;
+}
+body.vscode-light .console-output {
+  background: var(--vscode-editor-background);
 }
 .console-output.wrap {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.log-line { min-height: 1.4em; }
+.log-line { min-height: 1.45em; }
 .log-stderr { color: var(--vscode-errorForeground, #f48771); }
-.log-system { color: var(--vscode-descriptionForeground); font-style: italic; }
-.log-eval-in { color: var(--vscode-textLink-foreground); }
+.log-system { color: var(--dbg-dim); font-style: italic; }
+.log-eval-in { color: var(--vscode-textLink-foreground, #68aef8); }
 .log-eval-out { color: var(--vscode-debugTokenExpression-string, #89d185); }
 .log-link {
-  color: var(--vscode-textLink-foreground);
+  color: var(--vscode-textLink-foreground, #68aef8);
   text-decoration: underline;
+  text-underline-offset: 2px;
   cursor: pointer;
 }
 .repl-bar {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
-  border-top: 1px solid var(--vscode-panel-border);
-  background: var(--vscode-sideBar-background);
+  gap: 8px;
+  height: 34px;
+  padding: 0 12px;
+  border-top: 1px solid var(--dbg-border);
+  background: var(--dbg-surface);
 }
 .repl-prompt {
-  font-family: var(--vscode-editor-font-family);
+  font-family: var(--vscode-editor-font-family, monospace);
   font-weight: 700;
-  color: var(--vscode-textLink-foreground);
+  color: var(--dbg-accent);
+  font-size: 13px;
 }
 .repl-bar input {
   flex: 1;
   border: 0;
+  border-radius: 0;
   background: transparent;
-  font-family: var(--vscode-editor-font-family);
-  font-size: 12.5px;
-  padding: 3px 4px;
+  box-shadow: none;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+  padding: 0;
 }
-.repl-bar input:focus { outline: none; }
+.repl-bar input:focus {
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+}
 </style>
 </head>
 <body>
   <header class="toolbar">
     <div class="actions">
       <button class="tool-btn" data-action="restart" title="重新调试 (Rerun)">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M12.5 6.5A4.8 4.8 0 1 0 12.1 10.6" stroke="#59A869" stroke-width="1.5" stroke-linecap="round"/><path d="M12.8 3.2V6.7H9.3" stroke="#59A869" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M12.5 6.5A4.8 4.8 0 1 0 12.1 10.6" stroke="#57C278" stroke-width="1.5" stroke-linecap="round"/><path d="M12.8 3.2V6.7H9.3" stroke="#57C278" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
       <button class="tool-btn" data-action="stop" title="停止 (Stop)">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="3" y="3" width="10" height="10" rx="1.6" fill="#E05252"/></svg>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="3" y="3" width="10" height="10" rx="2" fill="#E85D68"/></svg>
       </button>
       <span class="sep"></span>
       <button class="tool-btn" data-action="continue" title="继续运行 (Resume F9)">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M3.5 3v10M6.5 3.2 13 8l-6.5 4.8V3.2Z" stroke="#59A869" fill="#59A869" stroke-width="1.3" stroke-linejoin="round"/></svg>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M3.5 3v10M6.5 3.2 13 8l-6.5 4.8V3.2Z" stroke="#57C278" fill="#57C278" stroke-width="1.3" stroke-linejoin="round"/></svg>
       </button>
       <button class="tool-btn" data-action="pause" title="暂停 (Pause)">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="4" y="3" width="2.6" height="10" rx="0.8" fill="currentColor"/><rect x="9.4" y="3" width="2.6" height="10" rx="0.8" fill="currentColor"/></svg>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><rect x="4" y="3" width="2.6" height="10" rx="0.9" fill="currentColor"/><rect x="9.4" y="3" width="2.6" height="10" rx="0.9" fill="currentColor"/></svg>
       </button>
       <button class="tool-btn" data-action="next" title="单步跳过 (Step Over)">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M3 10a5 5 0 0 1 9.5-2" stroke="#4A9EFF" stroke-width="1.5" stroke-linecap="round"/><path d="M12.8 4.8V8.2H9.4" stroke="#4A9EFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="12.5" r="1.4" fill="currentColor"/></svg>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M3 10a5 5 0 0 1 9.5-2" stroke="#5BA8FF" stroke-width="1.5" stroke-linecap="round"/><path d="M12.8 4.8V8.2H9.4" stroke="#5BA8FF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="12.5" r="1.4" fill="currentColor"/></svg>
       </button>
       <button class="tool-btn" data-action="stepIn" title="单步进入 (Step Into)">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 2.5v8M5 7.8 8 10.8l3-3" stroke="#4A9EFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="13.2" r="1.3" fill="currentColor"/></svg>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 2.5v8M5 7.8 8 10.8l3-3" stroke="#5BA8FF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="13.2" r="1.3" fill="currentColor"/></svg>
       </button>
       <button class="tool-btn" data-action="stepOut" title="单步跳出 (Step Out)">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 10.5v-8M5 5.3 8 2.3l3 3" stroke="#4A9EFF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="13.2" r="1.3" fill="currentColor"/></svg>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 10.5v-8M5 5.3 8 2.3l3 3" stroke="#5BA8FF" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="13.2" r="1.3" fill="currentColor"/></svg>
       </button>
       <span class="sep"></span>
       <button class="tool-btn" data-action="viewBreakpoints" title="查看所有断点">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><circle cx="6.5" cy="6.5" r="3.2" fill="#E05252"/><circle cx="10.5" cy="10.5" r="2.8" fill="#E05252" fill-opacity="0.55"/></svg>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><circle cx="6.5" cy="6.5" r="3.2" fill="#E85D68"/><circle cx="10.5" cy="10.5" r="2.8" fill="#E85D68" fill-opacity="0.55"/></svg>
       </button>
       <button class="tool-btn" id="muteBtn" data-action="muteBreakpoints" title="静音/取消静音断点">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="3.5" stroke="currentColor" stroke-width="1.4"/><path d="M3 13 13 3" stroke="#E05252" stroke-width="1.5" stroke-linecap="round"/></svg>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="3.5" stroke="currentColor" stroke-width="1.4"/><path d="M3 13 13 3" stroke="#E85D68" stroke-width="1.5" stroke-linecap="round"/></svg>
       </button>
       <button class="tool-btn" data-action="refresh" title="刷新">
         <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M13 8a5 5 0 1 1-1.3-3.4M13 2.8v2.8h-2.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
     </div>
+
+    <span class="sep"></span>
 
     <div class="tabs" role="tablist">
       <button id="tabVariables" type="button" role="tab" class="tab-btn active" data-tab="variables">线程和变量</button>
@@ -655,6 +915,7 @@ details > summary > .var-row { display: inline-flex; width: calc(100% - 14px); }
     <div id="viewVariables" class="split">
       <section id="paneLeft" class="pane-left">
         <div class="thread-header">
+          <span class="subhead-label">线程</span>
           <select id="threads" aria-label="线程"></select>
         </div>
         <div id="frames" class="frames"></div>
@@ -664,7 +925,7 @@ details > summary > .var-row { display: inline-flex; width: calc(100% - 14px); }
         <form id="watchForm" class="eval-bar">
           <input id="expression" placeholder="输入表达式求值或添加监视（支持 ↑/↓ 历史）" aria-label="监视表达式">
           <button type="button" id="evalOnceBtn" class="small-btn">求值</button>
-          <button type="submit" class="small-btn">＋ 监视</button>
+          <button type="submit" class="small-btn accent">＋ 监视</button>
         </form>
         <div class="vars-scroll">
           <div id="evalResult"></div>

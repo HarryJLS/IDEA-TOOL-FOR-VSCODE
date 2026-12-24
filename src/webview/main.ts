@@ -36,7 +36,7 @@ const PALETTE = [
 ];
 
 /** 行高必须与 CSS 的 --row-h 一致 */
-const ROW_H = 26;
+const ROW_H = 28;
 const LANE_W = 14;
 /** 最多渲染的 lane 数，超出部分折叠到最后一列，防止深历史把内容区挤没 */
 const MAX_LANES = 10;
@@ -315,7 +315,7 @@ function graphSvg(graph: GraphInfo): string {
     }
   }
 
-  const node = `<circle cx="${cx(graph.nodeLane)}" cy="${mid}" r="3.5" fill="${PALETTE[graph.nodeColor % PALETTE.length]}"/>`;
+  const node = `<circle cx="${cx(graph.nodeLane)}" cy="${mid}" r="3.8" fill="${PALETTE[graph.nodeColor % PALETTE.length]}"/>`;
   return `<svg width="${width}" height="${ROW_H}" viewBox="0 0 ${width} ${ROW_H}">${paths}${node}</svg>`;
 }
 

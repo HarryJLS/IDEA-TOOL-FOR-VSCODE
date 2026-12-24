@@ -71,28 +71,67 @@ export class ConfigPanel implements vscode.Disposable {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
 <style nonce="${nonce}">
+:root {
+  --cfg-border: var(--vscode-panel-border, rgba(255, 255, 255, 0.09));
+  --cfg-border-soft: rgba(255, 255, 255, 0.08);
+  --cfg-surface-bar: rgba(20, 24, 34, 0.48);
+  --cfg-surface-side: rgba(16, 20, 30, 0.36);
+  --cfg-surface-card: rgba(18, 22, 32, 0.44);
+  --cfg-surface-input: rgba(10, 13, 20, 0.46);
+  --cfg-surface-input-focus: rgba(10, 13, 20, 0.68);
+  --cfg-fg: var(--vscode-foreground, #d4d8e0);
+  --cfg-dim: var(--vscode-descriptionForeground, #8f96a3);
+  --cfg-hover: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.06));
+  --cfg-accent: var(--vscode-focusBorder, #4b8bff);
+  --cfg-sel-bg: rgba(53, 116, 240, 0.28);
+  --cfg-sel-fg: #f4f8ff;
+}
+body.vscode-light {
+  --cfg-border-soft: rgba(15, 23, 42, 0.09);
+  --cfg-surface-bar: rgba(248, 250, 252, 0.85);
+  --cfg-surface-side: rgba(241, 245, 249, 0.78);
+  --cfg-surface-card: rgba(255, 255, 255, 0.82);
+  --cfg-surface-input: #ffffff;
+  --cfg-surface-input-focus: #ffffff;
+  --cfg-sel-bg: rgba(53, 116, 240, 0.14);
+  --cfg-sel-fg: #0f254a;
+}
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; padding: 0; }
 body {
   display: flex;
   flex-direction: column;
-  font-family: var(--vscode-font-family);
-  font-size: var(--vscode-font-size, 13px);
-  color: var(--vscode-foreground);
+  font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: 12.5px;
+  color: var(--cfg-fg);
   background: var(--vscode-editor-background);
   overflow: hidden;
+  -webkit-font-smoothing: antialiased;
 }
+button {
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+}
+button:focus-visible {
+  box-shadow: 0 0 0 2px rgba(75, 139, 255, 0.45);
+}
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(140, 150, 168, 0.24); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(140, 150, 168, 0.42); }
 
 /* --- Top IDEA / openidea RunWidget Bar --- */
 .top-bar {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
-  background: var(--vscode-titleBar-activeBackground, var(--vscode-sideBar-background));
-  border-bottom: 1px solid var(--vscode-panel-border);
-  min-height: 44px;
+  gap: 10px;
+  padding: 0 16px;
+  background: var(--cfg-surface-bar);
+  border-bottom: 1px solid var(--cfg-border);
+  height: 46px;
+  backdrop-filter: blur(10px);
 }
 .run-widget {
   display: flex;
@@ -106,20 +145,22 @@ body {
 .chooser-btn {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 28px;
-  min-width: 210px;
+  gap: 8px;
+  height: 30px;
+  min-width: 220px;
   max-width: 340px;
   padding: 0 10px;
-  border-radius: 5px;
-  border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border));
-  background: var(--vscode-dropdown-background, var(--vscode-input-background));
-  color: var(--vscode-dropdown-foreground, var(--vscode-foreground));
+  border-radius: 7px;
+  border: 1px solid var(--cfg-border-soft);
+  background: var(--cfg-surface-input);
+  color: var(--cfg-fg);
   font: inherit;
   cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 .chooser-btn:hover {
-  background: var(--vscode-list-hoverBackground);
+  background: var(--cfg-hover);
+  border-color: rgba(255, 255, 255, 0.16);
 }
 .chooser-icon-wrap {
   position: relative;
@@ -135,8 +176,8 @@ body {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: #59a869;
-  box-shadow: 0 0 0 1.5px var(--vscode-dropdown-background, var(--vscode-sideBar-background));
+  background: #57c278;
+  box-shadow: 0 0 0 1.5px var(--vscode-editor-background, #1e1f22);
 }
 .chooser-label {
   flex: 1;
@@ -149,70 +190,76 @@ body {
 }
 .chooser-chevron {
   flex: none;
-  opacity: 0.7;
+  opacity: 0.65;
+  font-size: 11px;
 }
 .chooser-menu, .popup-menu {
   position: absolute;
-  top: calc(100% + 4px);
+  top: calc(100% + 5px);
   left: 0;
-  z-index: 30;
-  min-width: 280px;
+  z-index: 40;
+  min-width: 270px;
   max-width: 420px;
   max-height: 360px;
   overflow: auto;
-  padding: 4px;
-  border-radius: 6px;
-  border: 1px solid var(--vscode-menu-border, var(--vscode-panel-border));
-  background: var(--vscode-menu-background, var(--vscode-dropdown-background));
-  color: var(--vscode-menu-foreground, var(--vscode-foreground));
-  box-shadow: 0 8px 24px rgba(0,0,0,0.32);
+  padding: 5px;
+  border-radius: 9px;
+  border: 1px solid var(--vscode-menu-border, rgba(255, 255, 255, 0.12));
+  background: var(--vscode-menu-background, #23262e);
+  color: var(--vscode-menu-foreground, var(--cfg-fg));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+  backdrop-filter: blur(14px);
 }
 .popup-menu.right {
   left: auto;
   right: 0;
-  min-width: 240px;
+  min-width: 250px;
 }
 .hidden { display: none !important; }
 .menu-section {
-  padding: 6px 8px 3px;
-  font-size: 11px;
-  font-weight: 600;
+  padding: 6px 9px 4px;
+  font-size: 10px;
+  font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.03em;
-  color: var(--vscode-descriptionForeground);
+  letter-spacing: 0.06em;
+  color: var(--cfg-dim);
 }
 .menu-item {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 5px 8px;
+  padding: 6px 9px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   background: transparent;
   color: inherit;
   font: inherit;
+  font-size: 12px;
   cursor: pointer;
   text-align: left;
+  transition: background-color 0.1s ease, color 0.1s ease;
 }
 .menu-item:hover {
-  background: var(--vscode-menu-selectionBackground, var(--vscode-list-hoverBackground));
-  color: var(--vscode-menu-selectionForeground, var(--vscode-foreground));
+  background: var(--vscode-menu-selectionBackground, var(--cfg-sel-bg));
+  color: var(--vscode-menu-selectionForeground, var(--cfg-sel-fg));
 }
 .menu-item.active {
-  background: var(--vscode-list-inactiveSelectionBackground);
+  background: var(--cfg-sel-bg);
+  color: var(--cfg-sel-fg);
   font-weight: 500;
 }
 .menu-sep {
   height: 1px;
   margin: 4px 6px;
-  background: var(--vscode-menu-separatorBackground, var(--vscode-panel-border));
+  background: var(--vscode-menu-separatorBackground, var(--cfg-border-soft));
 }
 .menu-check {
   width: 14px;
   text-align: center;
   flex: none;
-  color: #59a869;
+  color: #57c278;
+  font-weight: 700;
 }
 
 .icon-btn {
@@ -220,50 +267,84 @@ body {
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 28px;
-  min-width: 28px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: 5px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
   background: transparent;
-  color: var(--vscode-foreground);
+  color: var(--cfg-fg);
   font: inherit;
+  font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
 }
 .icon-btn:hover:not(:disabled) {
-  background: var(--vscode-toolbar-hoverBackground);
+  background: var(--cfg-hover);
+  border-color: var(--cfg-border-soft);
+}
+.icon-btn:active:not(:disabled) {
+  transform: scale(0.95);
 }
 .icon-btn:disabled {
-  opacity: 0.4;
+  opacity: 0.32;
   cursor: default;
 }
 .icon-btn.filled-run {
-  background: #3d8b4d;
+  background: rgba(61, 139, 77, 0.88);
+  border-color: rgba(111, 214, 136, 0.3);
   color: #fff;
 }
 .icon-btn.filled-run:hover:not(:disabled) {
-  background: #347a43;
+  background: #367d45;
 }
 .icon-btn.filled-stop {
-  background: #d94646;
+  background: rgba(217, 70, 70, 0.85);
+  border-color: rgba(255, 138, 138, 0.25);
   color: #fff;
   position: relative;
 }
 .icon-btn.filled-stop:hover:not(:disabled) {
-  background: #c23838;
+  background: #c53b3b;
+}
+.icon-btn.filled-stop:disabled {
+  background: rgba(217, 70, 70, 0.18);
+  border-color: rgba(217, 70, 70, 0.22);
+  color: rgba(244, 130, 130, 0.7);
+  opacity: 0.7;
 }
 .stop-badge {
   font-size: 10px;
   font-weight: 700;
-  padding: 0 4px;
+  padding: 0 5px;
   border-radius: 8px;
-  background: rgba(0,0,0,0.28);
+  background: rgba(0, 0, 0, 0.32);
 }
 .top-spacer { flex: 1; }
-.top-meta {
+.top-discover-btn {
+  height: 28px;
+  padding: 0 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--cfg-border-soft);
   font-size: 12px;
-  color: var(--vscode-descriptionForeground);
+  font-weight: 500;
+}
+.top-discover-btn:hover:not(:disabled) {
+  background: var(--cfg-hover);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.top-meta {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--cfg-border-soft);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--cfg-dim);
   white-space: nowrap;
 }
 
@@ -274,72 +355,117 @@ body {
   display: flex;
 }
 .sidebar {
-  width: 268px;
-  min-width: 200px;
-  max-width: 42%;
+  width: 276px;
+  min-width: 210px;
+  max-width: 40%;
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--vscode-panel-border);
-  background: var(--vscode-sideBar-background);
+  border-right: 1px solid var(--cfg-border);
+  background: var(--cfg-surface-side);
+  backdrop-filter: blur(8px);
 }
 .sidebar-toolbar {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--vscode-panel-border);
+  gap: 3px;
+  height: 38px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--cfg-border-soft);
   position: relative;
+}
+.sidebar-toolbar-title {
+  margin-right: auto;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--cfg-dim);
+}
+.sidebar-toolbar .icon-btn {
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 6px;
 }
 .sidebar-search {
   flex: none;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--vscode-panel-border);
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--cfg-border-soft);
+}
+.sidebar-search input {
+  height: 28px;
+  font-size: 12px;
+  border-radius: 7px;
 }
 .tree {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 4px 0;
+  padding: 6px 8px 12px;
 }
 .tree-group {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 5px 10px;
+  padding: 6px 8px;
+  margin-top: 4px;
   border: 0;
+  border-radius: 6px;
   background: transparent;
-  color: var(--vscode-descriptionForeground);
+  color: var(--cfg-dim);
   font: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
   cursor: pointer;
   text-align: left;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
+.tree-group:first-child { margin-top: 0; }
 .tree-group:hover {
-  background: var(--vscode-list-hoverBackground);
-  color: var(--vscode-foreground);
+  background: var(--cfg-hover);
+  color: var(--cfg-fg);
 }
 .tree-item {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   width: 100%;
-  padding: 5px 10px 5px 26px;
+  height: 30px;
+  padding: 0 10px 0 20px;
+  margin: 1px 0;
   border: 0;
+  border-radius: 6px;
   background: transparent;
-  color: var(--vscode-foreground);
+  color: var(--cfg-fg);
   font: inherit;
+  font-size: 12px;
   cursor: pointer;
   text-align: left;
+  transition: background-color 0.1s ease;
 }
 .tree-item:hover {
-  background: var(--vscode-list-hoverBackground);
+  background: var(--cfg-hover);
 }
 .tree-item.selected {
-  background: var(--vscode-list-activeSelectionBackground);
-  color: var(--vscode-list-activeSelectionForeground);
+  background: var(--cfg-sel-bg);
+  color: var(--cfg-sel-fg);
+  font-weight: 500;
+  box-shadow: inset 0 0 0 1px rgba(92, 155, 255, 0.42);
+}
+.tree-item.selected::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--cfg-accent);
 }
 .tree-name {
   flex: 1;
@@ -349,18 +475,23 @@ body {
   white-space: nowrap;
 }
 .tree-sub {
-  font-size: 11px;
-  opacity: 0.7;
-  max-width: 90px;
+  font-size: 10.5px;
+  color: var(--cfg-dim);
+  max-width: 84px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.tree-item.selected .tree-sub {
+  color: var(--cfg-sel-fg);
+  opacity: 0.8;
+}
 .tree-empty {
-  padding: 20px 14px;
+  padding: 24px 14px;
   font-size: 12px;
-  color: var(--vscode-descriptionForeground);
-  line-height: 1.6;
+  color: var(--cfg-dim);
+  line-height: 1.65;
+  text-align: center;
 }
 
 /* --- Right Form Pane (IDEA ConfigForm) --- */
@@ -374,18 +505,29 @@ body {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 16px 22px 24px;
+  padding: 18px 24px 28px;
+}
+.form-inner {
+  max-width: 860px;
+  margin: 0 auto;
 }
 .form-header {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: var(--cfg-surface-card);
+  border: 1px solid var(--cfg-border-soft);
+  backdrop-filter: blur(10px);
 }
 .form-header .name-input {
   flex: 1;
+  height: 32px;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: 0.005em;
 }
 .modify-wrap {
   position: relative;
@@ -395,34 +537,39 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--vscode-textLink-foreground);
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--cfg-border-soft);
+  border-radius: 6px;
+  background: rgba(75, 139, 255, 0.1);
+  color: var(--vscode-textLink-foreground, #76b4ff);
   font: inherit;
-  font-size: 12px;
+  font-size: 11.5px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 .link-btn:hover {
-  background: var(--vscode-toolbar-hoverBackground);
-  color: var(--vscode-textLink-activeForeground);
+  background: rgba(75, 139, 255, 0.2);
+  border-color: rgba(75, 139, 255, 0.35);
 }
 .chips {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-bottom: 12px;
+  margin: -4px 0 14px;
 }
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 8px;
+  padding: 3px 9px;
   border-radius: 12px;
   font-size: 11px;
-  background: var(--vscode-badge-background);
-  color: var(--vscode-badge-foreground);
+  font-weight: 500;
+  background: rgba(75, 139, 255, 0.18);
+  border: 1px solid rgba(75, 139, 255, 0.38);
+  color: var(--cfg-fg);
 }
 .chip button {
   border: 0;
@@ -431,34 +578,55 @@ body {
   cursor: pointer;
   padding: 0 2px;
   font-size: 12px;
+  opacity: 0.8;
+}
+.chip button:hover { opacity: 1; }
+
+.form-card {
+  padding: 14px 16px 16px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: var(--cfg-surface-card);
+  border: 1px solid var(--cfg-border-soft);
+  backdrop-filter: blur(10px);
 }
 
 .section-title {
-  margin: 14px 0 8px;
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--vscode-panel-border);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--vscode-descriptionForeground);
+  margin: 0 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--cfg-border-soft);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--cfg-dim);
   display: flex;
   align-items: center;
   justify-content: space-between;
 }
+.section-title .link-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  text-transform: none;
+  letter-spacing: 0;
+}
 .fields {
   display: grid;
-  grid-template-columns: 148px minmax(0, 1fr);
-  gap: 10px 14px;
+  grid-template-columns: 144px minmax(0, 1fr);
+  gap: 11px 16px;
   align-items: start;
 }
 .field-label {
-  padding-top: 6px;
-  font-size: 12.5px;
-  color: var(--vscode-descriptionForeground);
+  padding-top: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--cfg-dim);
 }
 .field-ctrl {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
 }
 .inline-row {
@@ -468,56 +636,93 @@ body {
 }
 .inline-row > * { flex: 1; min-width: 0; }
 .inline-row > .shrink { flex: none; }
+.framework-select {
+  width: 156px;
+}
 
 input, select, textarea {
   width: 100%;
-  padding: 5px 8px;
-  border-radius: 4px;
-  border: 1px solid var(--vscode-input-border, var(--vscode-panel-border));
-  background: var(--vscode-input-background);
-  color: var(--vscode-input-foreground);
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--vscode-input-border, var(--cfg-border-soft));
+  background: var(--cfg-surface-input);
+  color: var(--vscode-input-foreground, var(--cfg-fg));
   font: inherit;
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+select {
+  cursor: pointer;
+}
+select option {
+  background: var(--vscode-dropdown-background, #23262e);
+  color: var(--vscode-dropdown-foreground, var(--cfg-fg));
+}
+input::placeholder, textarea::placeholder {
+  color: var(--cfg-dim);
+  opacity: 0.72;
 }
 input:focus, select:focus, textarea:focus {
-  outline: 1px solid var(--vscode-focusBorder);
-  border-color: var(--vscode-focusBorder);
+  border-color: var(--cfg-accent);
+  background: var(--cfg-surface-input-focus);
+  box-shadow: 0 0 0 2px rgba(75, 139, 255, 0.18);
 }
 textarea {
-  min-height: 82px;
-  font-family: var(--vscode-editor-font-family);
+  height: auto;
+  min-height: 92px;
+  padding: 8px 10px;
+  font-family: var(--vscode-editor-font-family, monospace);
   font-size: 12px;
+  line-height: 1.5;
   resize: vertical;
 }
 .hint {
   font-size: 11px;
-  color: var(--vscode-descriptionForeground);
+  color: var(--cfg-dim);
+  opacity: 0.85;
+  line-height: 1.45;
 }
 
 /* --- Env Vars Table --- */
 .env-table {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 .env-row {
   display: grid;
-  grid-template-columns: 1fr 1.4fr 26px;
-  gap: 6px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) 28px;
+  gap: 8px;
   align-items: center;
 }
 .env-row input {
-  font-family: var(--vscode-editor-font-family);
+  font-family: var(--vscode-editor-font-family, monospace);
   font-size: 12px;
+}
+.env-row .icon-btn {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--cfg-dim);
+}
+.env-row .icon-btn:hover {
+  color: #f4707e;
+  background: rgba(244, 112, 126, 0.14);
+  border-color: rgba(244, 112, 126, 0.25);
 }
 .env-actions {
   display: flex;
   gap: 8px;
   align-items: center;
-  margin-top: 4px;
+  margin-top: 8px;
 }
 .env-quick {
   flex: 1;
-  font-family: var(--vscode-editor-font-family);
+  font-family: var(--vscode-editor-font-family, monospace);
   font-size: 12px;
 }
 
@@ -527,34 +732,48 @@ textarea {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 20px;
-  border-top: 1px solid var(--vscode-panel-border);
-  background: var(--vscode-sideBar-background);
+  height: 50px;
+  padding: 0 20px;
+  border-top: 1px solid var(--cfg-border);
+  background: var(--cfg-surface-bar);
+  backdrop-filter: blur(10px);
 }
 .btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 6px 13px;
-  border: 0;
-  border-radius: 4px;
+  height: 30px;
+  padding: 0 13px;
+  border: 1px solid var(--cfg-border-soft);
+  border-radius: 7px;
   font: inherit;
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
-  background: var(--vscode-button-secondaryBackground);
-  color: var(--vscode-button-secondaryForeground);
+  background: var(--vscode-button-secondaryBackground, rgba(255, 255, 255, 0.08));
+  color: var(--vscode-button-secondaryForeground, var(--cfg-fg));
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
 }
 .btn:hover:not(:disabled) {
-  background: var(--vscode-button-secondaryHoverBackground);
+  background: var(--vscode-button-secondaryHoverBackground, rgba(255, 255, 255, 0.14));
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 .btn.primary {
-  background: var(--vscode-button-background);
-  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background, #3574f0);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--vscode-button-foreground, #ffffff);
+  font-weight: 600;
+  padding: 0 16px;
 }
 .btn.primary:hover:not(:disabled) {
-  background: var(--vscode-button-hoverBackground);
+  background: var(--vscode-button-hoverBackground, #2e66d6);
 }
 .btn:disabled {
-  opacity: 0.45;
+  opacity: 0.38;
   cursor: default;
 }
 .source-path {
@@ -563,18 +782,28 @@ textarea {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11.5px;
-  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  color: var(--cfg-dim);
+  opacity: 0.8;
+  padding: 0 8px;
 }
 .error-banner {
   margin-top: 12px;
-  padding: 8px 10px;
-  border-radius: 4px;
-  background: var(--vscode-inputValidation-errorBackground, rgba(224,82,82,0.12));
-  border: 1px solid var(--vscode-inputValidation-errorBorder, #e05252);
-  color: var(--vscode-errorForeground);
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: rgba(224, 82, 82, 0.15);
+  border: 1px solid rgba(232, 93, 104, 0.45);
+  border-left: 3px solid #e85d68;
+  color: #ffb8be;
   font-size: 12px;
+  line-height: 1.55;
   white-space: pre-wrap;
+  backdrop-filter: blur(8px);
+}
+body.vscode-light .error-banner {
+  background: rgba(220, 38, 38, 0.08);
+  color: #991b1b;
 }
 
 /* Badge icons */
@@ -582,33 +811,35 @@ textarea {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 4px;
-  font-size: 10px;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  font-size: 9.5px;
   font-weight: 700;
   letter-spacing: -0.02em;
   flex: none;
   color: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
-.b-java { background: #e06c35; }
-.b-spring { background: #4ea64e; }
-.b-go { background: #00add8; }
-.b-rust { background: #ce422b; }
-.b-python { background: #3776ab; }
-.b-ts { background: #3178c6; }
-.b-vue { background: #41b883; }
-.b-react { background: #2c9cc4; }
-.b-node { background: #5a9c49; }
-.b-npm { background: #cb3837; }
-.b-shell { background: #6b7280; }
-.b-other { background: #7c7c7c; }
+.b-java { background: linear-gradient(135deg, #ea7d44, #cc5622); }
+.b-spring { background: linear-gradient(135deg, #5cb85c, #3d8e3d); }
+.b-go { background: linear-gradient(135deg, #1cc0e8, #008eb3); }
+.b-rust { background: linear-gradient(135deg, #e0563f, #b5321d); }
+.b-python { background: linear-gradient(135deg, #4b8bbe, #2f618d); }
+.b-ts { background: linear-gradient(135deg, #448ee0, #2563ab); }
+.b-vue { background: linear-gradient(135deg, #4fc991, #32996a); }
+.b-react { background: linear-gradient(135deg, #3fb4db, #1e82a8); }
+.b-node { background: linear-gradient(135deg, #6cb359, #498539); }
+.b-npm { background: linear-gradient(135deg, #df4b4a, #b32827); }
+.b-shell { background: linear-gradient(135deg, #7c8594, #555d6b); }
+.b-other { background: linear-gradient(135deg, #7c8391, #5a606d); }
 
 @media (max-width: 720px) {
   .workspace { flex-direction: column; }
-  .sidebar { width: 100%; max-width: none; height: 200px; border-right: 0; border-bottom: 1px solid var(--vscode-panel-border); }
+  .sidebar { width: 100%; max-width: none; height: 210px; border-right: 0; border-bottom: 1px solid var(--cfg-border); }
   .fields { grid-template-columns: 1fr; gap: 6px; }
   .field-label { padding-top: 4px; }
+  .framework-select { width: 120px; }
 }
 </style>
 </head>
@@ -625,22 +856,22 @@ textarea {
         <div id="chooserMenu" class="chooser-menu hidden" role="listbox"></div>
       </div>
       <button id="topRun" type="button" class="icon-btn" title="运行所选配置">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M13 7.13c.67.39.67 1.35 0 1.74L4.7 13.78c-.67.38-1.5-.1-1.5-.87V3.09c0-.77.83-1.25 1.5-.87L13 7.13Z" fill="#59A869"/></svg>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M13 7.13c.67.39.67 1.35 0 1.74L4.7 13.78c-.67.38-1.5-.1-1.5-.87V3.09c0-.77.83-1.25 1.5-.87L13 7.13Z" fill="#57C278"/></svg>
       </button>
       <button id="topRerun" type="button" class="icon-btn filled-run hidden" title="重新运行">
-        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M12.5 6.5A4.8 4.8 0 1 0 12.1 10.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M12.8 3.2V6.7H9.3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M12.5 6.5A4.8 4.8 0 1 0 12.1 10.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M12.8 3.2V6.7H9.3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
       <button id="topDebug" type="button" class="icon-btn" title="调试所选配置">
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M8 2.2c1.38 0 2.5 1.12 2.5 2.5v.3h-5v-.3c0-1.38 1.12-2.5 2.5-2.5Z" stroke="#59A869" stroke-width="1.3"/><rect x="4.5" y="5" width="7" height="8.5" rx="3.5" fill="#59A869" fill-opacity="0.2" stroke="#59A869" stroke-width="1.3"/><path d="M2 5.2 4.5 6.5M14 5.2 11.5 6.5M1.5 9.2H4.5M11.5 9.2H14.5M2.2 13 4.8 11.6M13.8 13 11.2 11.6" stroke="#59A869" stroke-width="1.3" stroke-linecap="round"/></svg>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><path d="M8 2.2c1.38 0 2.5 1.12 2.5 2.5v.3h-5v-.3c0-1.38 1.12-2.5 2.5-2.5Z" stroke="#57C278" stroke-width="1.3"/><rect x="4.5" y="5" width="7" height="8.5" rx="3.5" fill="#57C278" fill-opacity="0.2" stroke="#57C278" stroke-width="1.3"/><path d="M2 5.2 4.5 6.5M14 5.2 11.5 6.5M1.5 9.2H4.5M11.5 9.2H14.5M2.2 13 4.8 11.6M13.8 13 11.2 11.6" stroke="#57C278" stroke-width="1.3" stroke-linecap="round"/></svg>
       </button>
       <button id="topStop" type="button" class="icon-btn filled-stop" title="停止 / 终止进程" aria-label="停止 / 终止进程" disabled>
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="3" y="3" width="10" height="10" rx="1.6" fill="currentColor"/></svg>
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/></svg>
         <span id="stopBadge" class="stop-badge hidden"></span>
       </button>
     </div>
     <div class="top-spacer"></div>
-    <button id="topDiscover" type="button" class="icon-btn" title="自动识别项目 Web / 服务启动入口">
-      <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.4"/><path d="m10.7 10.7 3.3 3.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+    <button id="topDiscover" type="button" class="icon-btn top-discover-btn" title="自动识别项目 Web / 服务启动入口">
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.4"/><path d="m10.7 10.7 3.3 3.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
       <span>识别项目入口</span>
     </button>
     <span id="status" class="top-meta"></span>
@@ -650,9 +881,16 @@ textarea {
   <div class="workspace">
     <aside class="sidebar">
       <div class="sidebar-toolbar">
-        <button id="addBtn" type="button" class="icon-btn" title="添加新配置">＋</button>
-        <button id="delBtn" type="button" class="icon-btn" title="删除所选配置">－</button>
-        <button id="dupBtn" type="button" class="icon-btn" title="复制所选配置">⧉</button>
+        <span class="sidebar-toolbar-title">配置列表</span>
+        <button id="addBtn" type="button" class="icon-btn" title="添加新配置" aria-label="添加新配置">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </button>
+        <button id="delBtn" type="button" class="icon-btn" title="删除所选配置" aria-label="删除所选配置">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M3.5 8h9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </button>
+        <button id="dupBtn" type="button" class="icon-btn" title="复制所选配置" aria-label="复制所选配置">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="5.2" y="5.2" width="7.8" height="7.8" rx="1.5" stroke="currentColor" stroke-width="1.3"/><path d="M10.8 5.2V3.8A1.3 1.3 0 0 0 9.5 2.5H3.8A1.3 1.3 0 0 0 2.5 3.8v5.7a1.3 1.3 0 0 0 1.3 1.3h1.4" stroke="currentColor" stroke-width="1.3"/></svg>
+        </button>
         <div id="addMenu" class="popup-menu hidden" role="menu"></div>
       </div>
       <div class="sidebar-search">
@@ -663,6 +901,7 @@ textarea {
 
     <section class="detail">
       <form id="form" class="form-scroll">
+        <div class="form-inner">
         <div class="form-header">
           <span id="formIcon"></span>
           <input id="name" class="name-input" placeholder="配置名称" required>
@@ -673,6 +912,7 @@ textarea {
         </div>
         <div id="chips" class="chips hidden"></div>
 
+        <div class="form-card">
         <div class="section-title"><span>基本设置</span></div>
         <div class="fields">
           <div class="field-label">配置类型</div>
@@ -689,7 +929,7 @@ textarea {
                 <option value="shell">Shell 自定义命令</option>
                 <option value="unsupported">其他 IDEA 类型</option>
               </select>
-              <select id="framework" class="shrink" style="width:140px" title="框架标识">
+              <select id="framework" class="shrink framework-select" title="框架标识">
                 <option value="">自动 / 通用</option>
                 <option value="spring-boot">Spring Boot</option>
                 <option value="vue">Vue</option>
@@ -800,7 +1040,9 @@ textarea {
             <span class="hint">支持相对路径或 $PROJECT_DIR$</span>
           </div>
         </div>
+        </div>
 
+        <div class="form-card">
         <div class="section-title">
           <span>环境变量</span>
           <button id="addEnvBtn" type="button" class="link-btn">＋ 添加变量</button>
@@ -809,24 +1051,35 @@ textarea {
         <div class="env-actions">
           <input id="envQuick" class="env-quick" placeholder="快速粘贴：NODE_ENV=development;PORT=8080（按回车导入）">
         </div>
+        </div>
 
-        <div id="envFilesSection" class="hidden">
+        <div id="envFilesSection" class="form-card hidden">
           <div class="section-title"><span>.env 环境变量文件</span></div>
           <input id="envFiles" placeholder=".env, .env.local（多个文件用逗号分隔）">
         </div>
 
-        <div id="debugSection" class="hidden">
+        <div id="debugSection" class="form-card hidden">
           <div class="section-title"><span>高级调试配置（JSON，可选覆盖原生调试器参数）</span></div>
           <textarea id="debugOptions" spellcheck="false" placeholder='{"stopOnEntry": true}'></textarea>
         </div>
 
         <div id="error" class="error-banner hidden" role="alert"></div>
+        </div>
       </form>
 
       <footer class="footer">
-        <button id="footerRun" type="button" class="btn">▷ 运行</button>
-        <button id="footerDebug" type="button" class="btn">调试</button>
-        <button id="footerStop" type="button" class="btn" title="停止 / 终止进程" disabled>■ 停止</button>
+        <button id="footerRun" type="button" class="btn">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M13 7.13c.67.39.67 1.35 0 1.74L4.7 13.78c-.67.38-1.5-.1-1.5-.87V3.09c0-.77.83-1.25 1.5-.87L13 7.13Z" fill="#57C278"/></svg>
+          <span>运行</span>
+        </button>
+        <button id="footerDebug" type="button" class="btn">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M8 2.2c1.38 0 2.5 1.12 2.5 2.5v.3h-5v-.3c0-1.38 1.12-2.5 2.5-2.5Z" stroke="#57C278" stroke-width="1.3"/><rect x="4.5" y="5" width="7" height="8.5" rx="3.5" fill="#57C278" fill-opacity="0.2" stroke="#57C278" stroke-width="1.3"/><path d="M2 5.2 4.5 6.5M14 5.2 11.5 6.5M1.5 9.2H4.5M11.5 9.2H14.5M2.2 13 4.8 11.6M13.8 13 11.2 11.6" stroke="#57C278" stroke-width="1.3" stroke-linecap="round"/></svg>
+          <span>调试</span>
+        </button>
+        <button id="footerStop" type="button" class="btn" title="停止 / 终止进程" disabled>
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none"><rect x="3" y="3" width="10" height="10" rx="2" fill="#E85D68"/></svg>
+          <span>停止</span>
+        </button>
         <span id="source" class="source-path"></span>
         <button id="saveBtn" type="button" class="btn primary">保存配置</button>
       </footer>

@@ -1,41 +1,69 @@
 /* Git JetLog 面板样式
- * 颜色优先取自 VS Code 主题变量，保证与当前主题一致；
- * 分支 chip 与 graph 使用固定色板，与 JetBrains 的观感对齐。
+ * 融合 JetBrains New UI / Islands 精致质感与 VS Code 主题变量，
+ * 兼顾深色、浅色与半透明背景壁纸主题下的高可读性。
  */
 
 :root {
-  --row-h: 26px;
-  --border: var(--vscode-panel-border, #2b2d30);
+  --row-h: 28px;
+  --border: var(--vscode-panel-border, rgba(255, 255, 255, 0.09));
+  --border-subtle: rgba(255, 255, 255, 0.06);
   --bg: var(--vscode-editor-background, #1e1f22);
-  --fg: var(--vscode-editor-foreground, #bcbec4);
-  --dim: var(--vscode-descriptionForeground, #868a91);
-  --hover: var(--vscode-list-hoverBackground, #2a2d2e);
+  --fg: var(--vscode-editor-foreground, #d0d3d9);
+  --dim: var(--vscode-descriptionForeground, #8b919a);
+  --hover: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.055));
   --sel: var(--vscode-list-activeSelectionBackground, #2e436e);
   --sel-fg: var(--vscode-list-activeSelectionForeground, #ffffff);
-  --accent: var(--vscode-focusBorder, #3574f0);
+  --accent: var(--vscode-focusBorder, #4b8bff);
   --side-bg: var(--vscode-sideBar-background, transparent);
+  --surface-elevated: rgba(255, 255, 255, 0.035);
+  --surface-head: rgba(255, 255, 255, 0.025);
+  --surface-input: rgba(12, 15, 22, 0.42);
+  --surface-input-focus: rgba(12, 15, 22, 0.62);
+  --surface-pill: rgba(255, 255, 255, 0.06);
   /* 官网语义配色：https://www.jetbrains.com/help/idea/log-tab.html#CommitsPane */
-  --ref-head: #e5c07b;
-  --ref-local: #6fbd79;
-  --ref-remote: #b18be8;
-  --selected-bg: #294f8c;
-  --selected-fg: #ffffff;
-  --selected-border: var(--vscode-contrastActiveBorder, #78a9ff);
-  --tree-guide: rgba(255, 255, 255, 0.14);
+  --ref-head: #f0c674;
+  --ref-local: #6bc982;
+  --ref-remote: #b993f2;
+  --ref-tag: #e8b861;
+  --selected-bg: rgba(53, 116, 240, 0.28);
+  --selected-bg-hover: rgba(53, 116, 240, 0.34);
+  --selected-fg: #f4f8ff;
+  --selected-border: var(--vscode-contrastActiveBorder, #5c9bff);
+  --tree-guide: rgba(255, 255, 255, 0.11);
+  --radius-sm: 5px;
+  --radius-md: 7px;
 }
 
 body.vscode-light {
-  --ref-head: #997000;
-  --ref-local: #28753c;
-  --ref-remote: #7952b3;
-  --selected-bg: #c6dbff;
-  --selected-fg: #142a50;
+  --border-subtle: rgba(15, 23, 42, 0.07);
+  --surface-elevated: rgba(15, 23, 42, 0.025);
+  --surface-head: rgba(15, 23, 42, 0.03);
+  --surface-input: rgba(255, 255, 255, 0.85);
+  --surface-input-focus: #ffffff;
+  --surface-pill: rgba(15, 23, 42, 0.06);
+  --ref-head: #9e6c00;
+  --ref-local: #1f7a3e;
+  --ref-remote: #7248b8;
+  --ref-tag: #9c6812;
+  --selected-bg: rgba(53, 116, 240, 0.16);
+  --selected-bg-hover: rgba(53, 116, 240, 0.22);
+  --selected-fg: #0f254a;
   --selected-border: #3574f0;
-  --tree-guide: rgba(0, 0, 0, 0.12);
+  --tree-guide: rgba(15, 23, 42, 0.12);
 }
 
 * {
   box-sizing: border-box;
+}
+
+button {
+  appearance: none;
+  -webkit-appearance: none;
+  outline: none;
+}
+
+button:focus-visible {
+  box-shadow: 0 0 0 2px rgba(75, 139, 255, 0.45);
 }
 
 html,
@@ -48,6 +76,7 @@ body {
   color: var(--fg);
   font-family: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
   font-size: 12px;
+  -webkit-font-smoothing: antialiased;
   user-select: none;
 }
 
@@ -59,7 +88,7 @@ body.resizing * {
 #app {
   display: grid;
   /* 左右两栏的宽度由分隔条拖动改写；列模板只在这里定义，页面变窄时才能整体切换成纵向布局 */
-  grid-template-columns: var(--sidebar-w, 240px) 3px minmax(0, 1fr) 3px var(--details-w, 340px);
+  grid-template-columns: var(--sidebar-w, 248px) 5px minmax(0, 1fr) 5px var(--details-w, 344px);
   height: 100vh;
   overflow: hidden;
 }
@@ -79,22 +108,61 @@ body.resizing * {
 
 .pane-head {
   flex: 0 0 auto;
-  height: 28px;
+  height: 34px;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 0 10px;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--dim);
   border-bottom: 1px solid var(--border);
-  background: var(--side-bg);
+  background: var(--surface-head);
   white-space: nowrap;
   overflow: hidden;
 }
 
+.pane-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg);
+  letter-spacing: 0.01em;
+}
+
+.pane-ico {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  color: var(--dim);
+  opacity: 0.9;
+}
+
+.details-head {
+  gap: 6px;
+}
+
 .log-head {
   justify-content: space-between;
+  gap: 10px;
+}
+
+.log-ref-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  height: 24px;
+  padding: 0 9px 0 7px;
+  border-radius: 6px;
+  background: var(--surface-pill);
+  border: 1px solid var(--border-subtle);
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.log-ref-pill .pane-ico {
+  color: var(--accent);
 }
 
 /* 分支名再长也要让出空间给检索框，不能把检索框挤出标题栏 */
@@ -108,29 +176,46 @@ body.resizing * {
 .log-search {
   display: flex;
   align-items: center;
-  gap: 4px;
   flex: 1 1 280px;
   min-width: 0;
-  max-width: 440px;
+  max-width: 460px;
+  height: 24px;
+  border-radius: 6px;
+  background: var(--surface-input);
+  border: 1px solid var(--vscode-input-border, var(--border));
+  transition: border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  overflow: hidden;
+}
+
+.log-search:focus-within {
+  border-color: var(--accent);
+  background: var(--surface-input-focus);
+  box-shadow: 0 0 0 2px rgba(75, 139, 255, 0.16);
 }
 
 .search-scope {
   flex: 0 0 auto;
-  height: 20px;
-  padding: 0 2px;
+  height: 100%;
+  padding: 0 6px 0 8px;
   font-family: inherit;
   font-size: 11px;
-  font-weight: 400;
-  color: var(--vscode-dropdown-foreground, var(--fg));
-  background: var(--vscode-dropdown-background, var(--side-bg));
-  border: 1px solid var(--vscode-dropdown-border, var(--border));
-  border-radius: 3px;
+  font-weight: 500;
+  color: var(--dim);
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--border-subtle);
+  border-radius: 0;
   outline: none;
   cursor: pointer;
 }
 
-.search-scope:focus-visible {
-  border-color: var(--accent);
+.search-scope:hover {
+  color: var(--fg);
+}
+
+.search-scope option {
+  background: var(--vscode-dropdown-background, #23262e);
+  color: var(--vscode-dropdown-foreground, var(--fg));
 }
 
 .search-box {
@@ -139,56 +224,55 @@ body.resizing * {
   align-items: center;
   flex: 1 1 auto;
   min-width: 0;
+  height: 100%;
 }
 
 .search-icon {
   position: absolute;
-  left: 6px;
+  left: 7px;
   width: 12px;
   height: 12px;
   fill: currentColor;
   color: var(--dim);
+  opacity: 0.85;
   pointer-events: none;
 }
 
 .search-input {
   width: 100%;
-  height: 20px;
-  padding: 0 20px 0 22px;
+  height: 100%;
+  padding: 0 22px 0 24px;
   font-family: inherit;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 400;
   color: var(--vscode-input-foreground, var(--fg));
-  background: var(--vscode-input-background, var(--side-bg));
-  border: 1px solid var(--vscode-input-border, var(--border));
-  border-radius: 3px;
+  background: transparent;
+  border: none;
   outline: none;
   user-select: text;
 }
 
 .search-input::placeholder {
   color: var(--dim);
-}
-
-.search-input:focus {
-  border-color: var(--accent);
+  opacity: 0.78;
 }
 
 /* 清除按钮只在有内容时出现，避免空框里常驻一个无意义的 × */
 .search-clear {
   display: none;
   position: absolute;
-  right: 2px;
-  width: 16px;
-  height: 16px;
+  right: 3px;
+  width: 17px;
+  height: 17px;
   padding: 0;
   border: none;
-  border-radius: 3px;
+  border-radius: 4px;
   background: transparent;
   color: var(--dim);
   font-size: 13px;
-  line-height: 16px;
+  line-height: 17px;
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .search-box.has-value .search-clear {
@@ -203,20 +287,30 @@ body.resizing * {
 .head-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   margin-left: auto;
   flex: 0 0 auto;
 }
 
 .icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
   background: transparent;
   border: none;
   color: var(--dim);
   cursor: pointer;
-  font-size: 14px;
-  line-height: 1;
-  padding: 2px 4px;
-  border-radius: 3px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  transition: background-color 0.12s ease, color 0.12s ease, transform 0.1s ease;
+}
+
+.icon-btn svg {
+  width: 14px;
+  height: 14px;
+  display: block;
 }
 
 .icon-btn:hover {
@@ -224,41 +318,39 @@ body.resizing * {
   background: var(--hover);
 }
 
+.icon-btn:active {
+  transform: scale(0.94);
+}
+
 /* 左侧分支树顶部工具栏 */
 .toolbar {
   margin-left: auto;
   display: flex;
+  align-items: center;
   gap: 2px;
-}
-
-.toolbar .icon-btn {
-  font-size: 13px;
-  padding: 2px 5px;
-  opacity: 0.85;
-}
-
-.toolbar .icon-btn:hover {
-  opacity: 1;
 }
 
 /* 分支右键菜单 */
 .ctx-menu {
   position: fixed;
   z-index: 1000;
-  min-width: 160px;
-  padding: 4px;
-  background: var(--vscode-menu-background, #252526);
-  border: 1px solid var(--vscode-menu-border, #454545);
-  border-radius: 4px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+  min-width: 180px;
+  padding: 5px;
+  background: var(--vscode-menu-background, #23262e);
+  border: 1px solid var(--vscode-menu-border, rgba(255, 255, 255, 0.12));
+  border-radius: 8px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
+  backdrop-filter: blur(12px);
 }
 
 .ctx-item {
-  padding: 4px 10px;
-  border-radius: 3px;
+  padding: 5px 10px;
+  border-radius: 5px;
   cursor: pointer;
   white-space: nowrap;
   color: var(--vscode-menu-foreground, var(--fg));
+  font-size: 12px;
+  transition: background-color 0.1s ease, color 0.1s ease;
 }
 
 .ctx-item:hover {
@@ -267,11 +359,16 @@ body.resizing * {
 }
 
 .ctx-item.danger {
-  color: #ef6a7a;
+  color: #f4707e;
+}
+
+.ctx-item.danger:hover {
+  background: rgba(244, 112, 126, 0.18);
+  color: #ff95a0;
 }
 
 .ctx-item.disabled {
-  opacity: 0.45;
+  opacity: 0.4;
   cursor: default;
 }
 
@@ -283,12 +380,13 @@ body.resizing * {
 .ctx-sep {
   height: 1px;
   margin: 4px 6px;
-  background: var(--vscode-menu-separatorBackground, rgba(255, 255, 255, 0.12));
+  background: var(--vscode-menu-separatorBackground, rgba(255, 255, 255, 0.1));
 }
 
 .log-title {
   color: var(--fg);
   font-weight: 600;
+  font-size: 11.5px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -313,33 +411,47 @@ body.resizing * {
 }
 
 .scroll::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 7px;
+  height: 7px;
+}
+
+.scroll::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
-  border-radius: 5px;
+  background: rgba(140, 150, 168, 0.22);
+  border-radius: 4px;
 }
 
 .scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.28);
+  background: rgba(140, 150, 168, 0.4);
 }
 
 /* ===== 左侧分支树 ===== */
+
+#branch-tree {
+  padding: 6px 6px 10px;
+}
+
+.group + .group {
+  margin-top: 6px;
+}
 
 .group > summary {
   list-style: none;
   cursor: pointer;
   padding: 5px 8px;
+  border-radius: var(--radius-sm);
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--vscode-descriptionForeground, #a5abb3);
+  color: var(--dim);
   display: flex;
   align-items: center;
   gap: 6px;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .group > summary::-webkit-details-marker {
@@ -349,6 +461,9 @@ body.resizing * {
 .group > summary::before {
   content: '▸';
   font-size: 9px;
+  opacity: 0.75;
+  width: 9px;
+  text-align: center;
 }
 
 .group[open] > summary::before {
@@ -357,20 +472,30 @@ body.resizing * {
 
 .group > summary:hover {
   background: var(--hover);
+  color: var(--fg);
 }
 
 .group.sub > summary {
   padding-left: 16px;
+  text-transform: none;
+  letter-spacing: 0.02em;
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .branch-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 10px 3px 22px;
+  gap: 7px;
+  height: 25px;
+  padding: 0 9px 0 20px;
+  margin: 1px 0;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   white-space: nowrap;
   color: var(--fg);
+  transition: background-color 0.1s ease, color 0.1s ease;
 }
 
 .branch-row:hover {
@@ -389,10 +514,29 @@ body.resizing * {
   color: var(--ref-head);
 }
 
+.branch-row.current .bname {
+  font-weight: 600;
+}
+
 .branch-row.active {
   background: var(--selected-bg);
   color: var(--selected-fg);
-  box-shadow: inset 3px 0 0 var(--selected-border);
+  font-weight: 500;
+}
+
+.branch-row.active::before {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--selected-border);
+}
+
+.branch-row.active:hover {
+  background: var(--selected-bg-hover);
 }
 
 .bicon {
@@ -400,7 +544,7 @@ body.resizing * {
   width: 12px;
   text-align: center;
   color: var(--dim);
-  font-size: 10px;
+  font-size: 9px;
 }
 
 .bname {
@@ -410,13 +554,18 @@ body.resizing * {
 
 .track {
   margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: var(--surface-pill);
   color: var(--dim);
   font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .branch-row.active .track {
+  background: rgba(255, 255, 255, 0.14);
   color: var(--selected-fg);
-  opacity: 0.75;
 }
 
 /* ===== 中间提交列表（虚拟滚动） ===== */
@@ -439,17 +588,19 @@ body.resizing * {
 
 .row {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 4px;
+  right: 4px;
   height: var(--row-h);
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 104px 104px;
+  grid-template-columns: auto minmax(0, 1fr) 98px 112px;
   align-items: center;
   gap: 10px;
   padding: 0 10px 0 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   white-space: nowrap;
   will-change: transform;
+  transition: background-color 0.08s ease;
 }
 
 .row:hover {
@@ -460,7 +611,18 @@ body.resizing * {
 .row.selected:hover {
   background: var(--selected-bg);
   color: var(--selected-fg);
-  box-shadow: inset 4px 0 0 var(--selected-border), inset 0 1px 0 var(--selected-border), inset 0 -1px 0 var(--selected-border);
+  box-shadow: inset 0 0 0 1px rgba(92, 155, 255, 0.42);
+}
+
+.row.selected::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--selected-border);
 }
 
 .row.selected .subject {
@@ -470,20 +632,26 @@ body.resizing * {
 .row.selected .author,
 .row.selected .date {
   color: var(--selected-fg);
-  opacity: 1;
+  opacity: 0.92;
 }
 
 /* 合并记录的文字淡化，选中时仍保留层次；图谱和引用标签保持可辨识。 */
 .row.merge .subject,
 .row.merge .author,
 .row.merge .date {
-  opacity: 0.6;
+  opacity: 0.58;
+}
+
+.row.merge.selected .subject,
+.row.merge.selected .author,
+.row.merge.selected .date {
+  opacity: 0.92;
 }
 
 .row .graph {
   display: flex;
   align-items: center;
-  padding-right: 6px;
+  padding-right: 4px;
 }
 
 .row svg {
@@ -493,13 +661,13 @@ body.resizing * {
 
 .row svg path {
   fill: none;
-  stroke-width: 2;
+  stroke-width: 1.85;
   stroke-linecap: round;
 }
 
 .row svg circle {
   stroke: var(--bg);
-  stroke-width: 1.5;
+  stroke-width: 1.75;
 }
 
 .msg {
@@ -513,107 +681,124 @@ body.resizing * {
 .subject {
   overflow: hidden;
   text-overflow: ellipsis;
+  letter-spacing: 0.005em;
 }
 
 .author {
   color: var(--dim);
+  font-size: 11.5px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .date {
   color: var(--dim);
+  font-size: 11px;
   text-align: right;
   font-variant-numeric: tabular-nums;
+  opacity: 0.88;
 }
 
 /* 检索命中片段：沿用编辑器查找高亮的配色，与用户在编辑器里搜索时的观感一致 */
 mark.hit {
-  background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33));
+  background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.35));
   color: inherit;
-  border-radius: 2px;
+  border-radius: 3px;
+  padding: 0 1px;
 }
 
 .row.selected mark.hit {
-  background: var(--vscode-editor-findMatchBackground, rgba(234, 92, 0, 0.6));
+  background: var(--vscode-editor-findMatchBackground, rgba(234, 92, 0, 0.65));
 }
 
 /* 命中位置不在展示字段上时的说明标记（正文 / 邮箱），不抢高亮的风头 */
 .hit-note {
   flex: 0 0 auto;
   font-size: 10px;
-  line-height: 14px;
-  padding: 0 5px;
-  border-radius: 7px;
+  line-height: 15px;
+  padding: 0 6px;
+  border-radius: 9px;
   border: 1px solid var(--tree-guide);
   color: var(--dim);
 }
 
 .row.selected .hit-note {
   color: var(--selected-fg);
-  opacity: 0.75;
+  opacity: 0.8;
 }
 
+/* 分支/标签 Badge：扁平半透明胶囊 + 柔光描边，参照 JetBrains Islands & Fork */
 .chip {
   flex: 0 0 auto;
-  font-size: 10px;
-  line-height: 16px;
-  padding: 0 6px;
-  border-radius: 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 17px;
+  padding: 0 7px;
+  border-radius: 4px;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  color: #cfd3d8;
-  background: rgba(255, 255, 255, 0.06);
-  max-width: 180px;
+  color: #cfd5de;
+  background: rgba(255, 255, 255, 0.08);
+  max-width: 190px;
   overflow: hidden;
   text-overflow: ellipsis;
+  letter-spacing: 0.01em;
 }
 
 .chip.head {
-  background: #665325;
-  border-color: var(--ref-head);
-  color: #fff0b5;
+  background: rgba(240, 198, 116, 0.2);
+  border-color: rgba(240, 198, 116, 0.58);
+  color: #ffe8ad;
 }
 
 .chip.branch {
-  background: #315c3b;
-  border-color: var(--ref-local);
-  color: #dff5df;
+  background: rgba(107, 201, 130, 0.18);
+  border-color: rgba(107, 201, 130, 0.52);
+  color: #b7f2c5;
 }
 
 .chip.remote {
-  background: #5a3f73;
-  border-color: var(--ref-remote);
-  color: #eddcf7;
+  background: rgba(185, 147, 242, 0.18);
+  border-color: rgba(185, 147, 242, 0.5);
+  color: #e4d1ff;
 }
 
 .chip.tag {
-  background: #6b5a2a;
-  border-color: #8f7a3a;
-  color: #f7edd8;
+  background: rgba(232, 184, 97, 0.18);
+  border-color: rgba(232, 184, 97, 0.48);
+  color: #fce5b8;
 }
 
-body.vscode-light .chip.head { background: #fff1b8; color: #664b00; }
-body.vscode-light .chip.branch { background: #d7eedb; color: #215f30; }
-body.vscode-light .chip.remote { background: #eadffc; color: #644294; }
+body.vscode-light .chip.head { background: #fff3c4; border-color: #d4a017; color: #6e4f00; }
+body.vscode-light .chip.branch { background: #daf5e2; border-color: #52b06b; color: #195e2d; }
+body.vscode-light .chip.remote { background: #efe4ff; border-color: #9e78db; color: #5a3596; }
+body.vscode-light .chip.tag { background: #fef0d3; border-color: #d19b38; color: #754f08; }
 
 /* ===== 右侧文件树（仿 JetBrains：层级引导线 + 文件夹图标） ===== */
 
+#file-tree {
+  padding: 6px 6px 10px;
+}
+
 /* 每一级子节点缩进并画一条竖线，形成可读的层级索引 */
 .ft-children {
-  margin-left: 12px;
+  margin-left: 11px;
   padding-left: 9px;
   border-left: 1px solid var(--tree-guide);
 }
 
 .ft-row,
 .ft-file {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 8px 4px 2px;
+  height: 25px;
+  padding: 0 8px 0 4px;
+  margin: 1px 0;
   cursor: pointer;
   white-space: nowrap;
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
+  transition: background-color 0.1s ease;
 }
 
 .ft-row:hover,
@@ -625,7 +810,18 @@ body.vscode-light .chip.remote { background: #eadffc; color: #644294; }
 .ft-file.selected:hover {
   background: var(--selected-bg);
   color: var(--selected-fg);
-  box-shadow: inset 4px 0 0 var(--selected-border), inset 0 1px 0 var(--selected-border), inset 0 -1px 0 var(--selected-border);
+  box-shadow: inset 0 0 0 1px rgba(92, 155, 255, 0.42);
+}
+
+.ft-file.selected::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--selected-border);
 }
 
 .ft-dir > summary {
@@ -643,6 +839,7 @@ body.vscode-light .chip.remote { background: #eadffc; color: #644294; }
   text-align: center;
   font-size: 9px;
   color: var(--dim);
+  opacity: 0.78;
 }
 
 .twist::before {
@@ -689,61 +886,89 @@ body.vscode-light .chip.remote { background: #eadffc; color: #644294; }
 }
 
 .muted {
+  margin-left: auto;
+  padding-left: 6px;
   color: var(--dim);
-  font-size: 10px;
+  font-size: 10.5px;
+  opacity: 0.85;
 }
 
 .status {
   flex: 0 0 auto;
-  width: 12px;
+  width: 15px;
+  height: 15px;
+  line-height: 15px;
   text-align: center;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
-  opacity: 0.9;
+  border-radius: 3px;
+  opacity: 0.95;
 }
 
 /* 变更类型配色：新增绿、修改蓝、删除红、重命名/复制橙 */
-.ft-file.s-A .fname,
-.ft-file.s-A .status {
-  color: #4cbb6c;
-}
+.ft-file.s-A .fname { color: #67d188; }
+.ft-file.s-A .status { color: #67d188; background: rgba(103, 209, 136, 0.14); }
 
-.ft-file.s-M .fname,
-.ft-file.s-M .status {
-  color: #4f9cf0;
-}
+.ft-file.s-M .fname { color: #68aef8; }
+.ft-file.s-M .status { color: #68aef8; background: rgba(104, 174, 248, 0.14); }
 
-.ft-file.s-D .fname,
-.ft-file.s-D .status {
-  color: #ef6a7a;
-}
+.ft-file.s-D .fname { color: #f47a88; text-decoration: line-through; text-decoration-color: rgba(244, 122, 136, 0.45); }
+.ft-file.s-D .status { color: #f47a88; background: rgba(244, 122, 136, 0.14); }
 
 .ft-file.s-R .fname,
+.ft-file.s-C .fname { color: #e5b357; }
 .ft-file.s-R .status,
-.ft-file.s-C .fname,
-.ft-file.s-C .status {
-  color: #d9a03c;
-}
+.ft-file.s-C .status { color: #e5b357; background: rgba(229, 179, 87, 0.14); }
+
+body.vscode-light .ft-file.s-A .fname,
+body.vscode-light .ft-file.s-A .status { color: #1f7a3e; }
+body.vscode-light .ft-file.s-M .fname,
+body.vscode-light .ft-file.s-M .status { color: #1d65c1; }
+body.vscode-light .ft-file.s-D .fname,
+body.vscode-light .ft-file.s-D .status { color: #c43647; }
+body.vscode-light .ft-file.s-R .fname,
+body.vscode-light .ft-file.s-R .status,
+body.vscode-light .ft-file.s-C .fname,
+body.vscode-light .ft-file.s-C .status { color: #a36b0f; }
 
 .ft-file.selected .fname,
 .ft-file.selected .status {
-  color: var(--sel-fg);
+  color: var(--selected-fg);
+}
+
+.ft-file.selected .status {
+  background: rgba(255, 255, 255, 0.18);
 }
 
 .empty {
-  padding: 16px;
+  padding: 28px 16px;
   color: var(--dim);
   text-align: center;
+  font-size: 12px;
 }
 
-/* ===== 分栏拖动条 ===== */
+/* ===== 分栏拖动条（视觉 1px 细线，热区 5px 易拖动） ===== */
 
 .splitter {
+  position: relative;
   cursor: col-resize;
-  background: var(--border);
+  background: transparent;
 }
 
-.splitter:hover {
+.splitter::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 1px;
+  background: var(--border);
+  transition: background-color 0.15s ease, width 0.15s ease, left 0.15s ease;
+}
+
+.splitter:hover::after {
+  left: 1px;
+  width: 3px;
   background: var(--accent);
 }
 
