@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { DebugSessionStateTracker } from "./debugState";
 interface NodeData {
   kind: "thread" | "frame" | "scope" | "variable" | "watch" | "info";
   label: string;
@@ -14,10 +15,9 @@ export class DebugTree
 {
   private emitter = new vscode.EventEmitter<NodeData | undefined>();
   readonly onDidChangeTreeData = this.emitter.event;
-  private stopped = false;
+  private tracker = new DebugSessionStateTracker();
+  private stepRefreshTimer?: ReturnType<typeof setTimeout>;
   private generation = 0;
-  private frameId?: number;
-  private threadId?: number;
   private watches: string[] = [];
   private disposables: vscode.Disposable[] = [];
   constructor(context: vscode.ExtensionContext) {
@@ -25,43 +25,98 @@ export class DebugTree
     this.disposables.push(
       vscode.debug.registerDebugAdapterTrackerFactory("*", {
         createDebugAdapterTracker: (session) => ({
+          onWillReceiveMessage: (message) => {
+            this.tracker.onWillReceiveMessage(session.id, message);
+          },
           onDidSendMessage: (message) => {
-            if (session.id !== vscode.debug.activeDebugSession?.id) return;
-            if (message.type === "event" && message.event === "stopped") {
-              this.stopped = true;
-              this.threadId = message.body?.threadId;
-              this.frameId = undefined;
+            const transition = this.tracker.onDidSendMessage(
+              session.id,
+              message,
+            );
+            if (
+              !transition.changed ||
+              session.id !== vscode.debug.activeDebugSession?.id
+            ) {
+              return;
+            }
+            if (transition.refresh === "debounced") {
+              this.clearStepTimer();
+              const sessionId = session.id;
+              this.stepRefreshTimer = setTimeout(() => {
+                this.stepRefreshTimer = undefined;
+                this.tracker.clearStepping(sessionId);
+                this.refresh();
+              }, 120);
+              return;
+            }
+            this.clearStepTimer();
+            this.refresh();
+          },
+          onWillStopSession: () => {
+            const transition = this.tracker.onSessionEnded(session.id);
+            if (transition.changed) {
+              this.clearStepTimer();
               this.refresh();
             }
-            if (
-              message.type === "event" &&
-              ["continued", "terminated", "exited"].includes(message.event)
-            ) {
-              this.stopped = false;
-              this.frameId = undefined;
+          },
+          onExit: () => {
+            const transition = this.tracker.onSessionEnded(session.id);
+            if (transition.changed) {
+              this.clearStepTimer();
               this.refresh();
             }
           },
         }),
       }),
+      vscode.debug.onDidStartDebugSession((session) => {
+        this.tracker.onSessionStarted(session.id);
+        this.clearStepTimer();
+        this.refresh();
+      }),
       vscode.debug.onDidChangeActiveDebugSession(() => {
-        this.stopped = false;
-        this.frameId = undefined;
+        this.clearStepTimer();
+        this.refresh();
+      }),
+      vscode.debug.onDidTerminateDebugSession((session) => {
+        this.tracker.onSessionEnded(session.id);
+        this.clearStepTimer();
         this.refresh();
       }),
       vscode.debug.onDidChangeActiveStackItem((item) => {
         if (item instanceof vscode.DebugStackFrame) {
-          this.frameId = item.frameId;
-          this.threadId = item.threadId;
-          this.stopped = true;
-          this.refresh();
+          const transition = this.tracker.setActiveStackFrame(
+            item.session.id,
+            item.threadId,
+            item.frameId,
+          );
+          if (transition.changed) {
+            this.clearStepTimer();
+            this.refresh();
+          }
+          return;
+        }
+        if (item === undefined) {
+          const transition = this.tracker.onActiveStackItemCleared(
+            vscode.debug.activeDebugSession?.id,
+          );
+          if (transition.changed) {
+            this.clearStepTimer();
+            this.refresh();
+          }
         }
       }),
       vscode.commands.registerCommand(
         "starttool.debugFrame",
         async (node: NodeData) => {
-          this.frameId = node.frameId;
-          this.threadId = node.threadId;
+          const session = vscode.debug.activeDebugSession;
+          if (session) {
+            if (node.threadId !== undefined) {
+              this.tracker.selectThread(session.id, node.threadId);
+            }
+            if (node.frameId !== undefined) {
+              this.tracker.selectFrame(session.id, node.frameId);
+            }
+          }
           this.refresh();
           if (node.source) {
             try {
@@ -98,6 +153,12 @@ export class DebugTree
       }),
     );
   }
+  private clearStepTimer(): void {
+    if (this.stepRefreshTimer) {
+      clearTimeout(this.stepRefreshTimer);
+      this.stepRefreshTimer = undefined;
+    }
+  }
   refresh(): void {
     this.generation++;
     this.emitter.fire(undefined);
@@ -129,11 +190,12 @@ export class DebugTree
   }
   async getChildren(n?: NodeData): Promise<NodeData[]> {
     const session = vscode.debug.activeDebugSession;
-    if (!session)
+    const state = this.tracker.getState(session?.id);
+    if (!session || state?.ended)
       return [
         { kind: "info", label: "启动调试后，在断点处查看线程、调用栈和变量" },
       ];
-    if (!this.stopped)
+    if (!state?.paused)
       return [{ kind: "info", label: "程序正在运行；命中断点或暂停后刷新" }];
     const generation = this.generation;
     try {
@@ -159,9 +221,12 @@ export class DebugTree
           startFrame: 0,
           levels: 100,
         });
-        if (!this.frameId && response.stackFrames?.length) {
-          this.frameId = response.stackFrames[0].id;
-          this.threadId = n.threadId;
+        if (!state.frameId && response.stackFrames?.length) {
+          this.tracker.syncResolvedSelection(
+            session.id,
+            n.threadId,
+            response.stackFrames[0].id,
+          );
         }
         result = (response.stackFrames || []).map((f: any) => ({
           kind: "frame",
@@ -181,10 +246,10 @@ export class DebugTree
           reference: s.variablesReference,
         }));
       } else if (n.kind === "watch") {
-        let frameId = this.frameId;
-        if (frameId === undefined && this.threadId !== undefined) {
+        let frameId = state.frameId;
+        if (frameId === undefined && state.threadId !== undefined) {
           const stack = await session.customRequest("stackTrace", {
-            threadId: this.threadId,
+            threadId: state.threadId,
             startFrame: 0,
             levels: 1,
           });
@@ -218,6 +283,7 @@ export class DebugTree
     }
   }
   dispose(): void {
+    this.clearStepTimer();
     this.disposables.forEach((d) => d.dispose());
     this.emitter.dispose();
   }

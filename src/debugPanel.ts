@@ -3,6 +3,11 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sessionConfigId } from "./sessions";
+import {
+  DebugSessionStateTracker,
+  StateTransition,
+  isNotSuspendedError,
+} from "./debugState";
 
 interface ConsoleEntry {
   id: number;
@@ -16,16 +21,24 @@ const MAX_CONSOLE_LINES = 1000;
 const MAX_CONSOLE_SESSIONS = 4;
 const MAX_LINE_CHARS = 16384;
 const MAX_SESSION_LOG_CHARS = 2 * 1024 * 1024;
+const STEP_CLEAR_DELAY_MS = 120;
+
+const DEBUG_ACTION_COMMANDS: Record<string, string> = {
+  continue: "workbench.action.debug.continue",
+  pause: "workbench.action.debug.pause",
+  next: "workbench.action.debug.stepOver",
+  stepIn: "workbench.action.debug.stepInto",
+  stepOut: "workbench.action.debug.stepOut",
+};
 
 export class DebugPanel
   implements vscode.WebviewViewProvider, vscode.Disposable
 {
   private view?: vscode.WebviewView;
   private viewDisposables: vscode.Disposable[] = [];
-  private paused = false;
-  private stopReason = "";
-  private threadId?: number;
-  private frameId?: number;
+  private tracker = new DebugSessionStateTracker();
+  private displayedSessionId?: string;
+  private stepClearTimer?: ReturnType<typeof setTimeout>;
   private generation = 0;
   private watches: string[] = [];
   private consoleLogs = new Map<string, ConsoleEntry[]>();
@@ -45,9 +58,11 @@ export class DebugPanel
     this.disposables.push(
       vscode.debug.registerDebugAdapterTrackerFactory("*", {
         createDebugAdapterTracker: (session) => ({
+          onWillReceiveMessage: (message) => {
+            this.tracker.onWillReceiveMessage(session.id, message);
+          },
           onDidSendMessage: (message) => {
-            if (message.type !== "event") return;
-            if (message.event === "output") {
+            if (message?.type === "event" && message.event === "output") {
               // Only buffer output for our own sessions or when the panel has been resolved.
               if (!this.view && !sessionConfigId(session)) return;
               const cat = message.body?.category;
@@ -72,37 +87,29 @@ export class DebugPanel
               });
               return;
             }
-            if (session.id !== vscode.debug.activeDebugSession?.id) return;
-            if (message.event === "stopped") {
-              this.paused = true;
-              this.stopReason = String(message.body?.reason || "");
-              this.threadId = message.body?.threadId;
-              this.frameId = undefined;
-              // Never hijack focus from third-party debuggers; only auto-focus for our own sessions.
-              if (sessionConfigId(session)) {
-                void vscode.commands.executeCommand("starttool.debugPanel.focus");
-              }
-              void this.refresh(this.stopReason !== "step" ? "variables" : undefined);
-            }
-            if (
-              ["continued", "terminated", "exited"].includes(message.event)
-            ) {
-              this.paused = false;
-              this.frameId = undefined;
-              if (message.event === "exited") {
-                this.appendLog(session.id, {
-                  id: this.nextLogId++,
-                  category: "system",
-                  text: `\n进程已结束，退出码: ${message.body?.exitCode ?? 0}\n`,
-                });
-              }
-              void this.refresh();
-            }
+            const transition = this.tracker.onDidSendMessage(
+              session.id,
+              message,
+            );
+            this.handleSessionTransition(session, transition);
+          },
+          onWillStopSession: () => {
+            this.handleSessionTransition(
+              session,
+              this.tracker.onSessionEnded(session.id),
+            );
+          },
+          onExit: () => {
+            this.handleSessionTransition(
+              session,
+              this.tracker.onSessionEnded(session.id),
+            );
           },
         }),
       }),
       vscode.debug.onDidStartDebugSession((session) => {
         this.activeSessionIds.add(session.id);
+        this.tracker.onSessionStarted(session.id);
         this.pruneConsoleSessions();
         if (this.view || sessionConfigId(session)) {
           this.appendLog(session.id, {
@@ -111,32 +118,124 @@ export class DebugPanel
             text: `已启动调试会话: ${session.name}\n`,
           });
         }
+        this.clearStepTimer();
         void this.refresh(sessionConfigId(session) ? "console" : undefined);
       }),
-      vscode.debug.onDidChangeActiveDebugSession(() => {
-        this.paused = false;
-        this.frameId = undefined;
+      vscode.debug.onDidChangeActiveDebugSession((session) => {
+        this.clearStepTimer();
         this.clearPendingBatch();
+        const activeItem = vscode.debug.activeStackItem;
+        if (
+          session &&
+          activeItem instanceof vscode.DebugStackFrame &&
+          activeItem.session.id === session.id
+        ) {
+          this.tracker.setActiveStackFrame(
+            session.id,
+            activeItem.threadId,
+            activeItem.frameId,
+          );
+        }
         void this.refresh();
       }),
       vscode.debug.onDidTerminateDebugSession((session) => {
         this.activeSessionIds.delete(session.id);
-        if (session.id === vscode.debug.activeDebugSession?.id) {
-          this.paused = false;
-          this.frameId = undefined;
-        }
+        const transition = this.tracker.onSessionEnded(session.id);
         this.pruneConsoleSessions();
-        void this.refresh();
-      }),
-      vscode.debug.onDidChangeActiveStackItem((item) => {
-        if (item instanceof vscode.DebugStackFrame) {
-          this.paused = true;
-          this.threadId = item.threadId;
-          this.frameId = item.frameId;
+        if (
+          session.id === vscode.debug.activeDebugSession?.id ||
+          session.id === this.displayedSessionId ||
+          transition.changed
+        ) {
+          this.clearStepTimer();
           void this.refresh();
         }
       }),
+      vscode.debug.onDidChangeActiveStackItem((item) => {
+        if (item instanceof vscode.DebugStackFrame) {
+          const transition = this.tracker.setActiveStackFrame(
+            item.session.id,
+            item.threadId,
+            item.frameId,
+          );
+          if (
+            transition.changed &&
+            item.session.id === vscode.debug.activeDebugSession?.id
+          ) {
+            this.clearStepTimer();
+            void this.refresh();
+          }
+          return;
+        }
+        if (item === undefined) {
+          const targetId =
+            vscode.debug.activeDebugSession?.id ?? this.displayedSessionId;
+          const transition = this.tracker.onActiveStackItemCleared(targetId);
+          if (transition.changed) {
+            this.clearStepTimer();
+            void this.refresh();
+          }
+        }
+      }),
     );
+  }
+
+  private clearStepTimer(): void {
+    if (this.stepClearTimer) {
+      clearTimeout(this.stepClearTimer);
+      this.stepClearTimer = undefined;
+    }
+  }
+
+  private handleSessionTransition(
+    session: vscode.DebugSession,
+    transition: StateTransition,
+  ): void {
+    if (transition.exitCode !== undefined) {
+      if (this.view || sessionConfigId(session) || this.consoleLogs.has(session.id)) {
+        this.appendLog(session.id, {
+          id: this.nextLogId++,
+          category: "system",
+          text: `\n进程已结束，退出码: ${transition.exitCode}\n`,
+        });
+      }
+    }
+    if (!transition.changed && transition.refresh === "none") return;
+
+    const activeId = vscode.debug.activeDebugSession?.id;
+    if (session.id !== activeId && session.id !== this.displayedSessionId) {
+      return;
+    }
+
+    if (transition.stoppedReason !== undefined) {
+      this.clearStepTimer();
+      // Never hijack focus from third-party debuggers; only auto-focus for our own sessions.
+      if (sessionConfigId(session)) {
+        void vscode.commands.executeCommand("starttool.debugPanel.focus");
+      }
+      void this.refresh(
+        transition.stoppedReason !== "step" ? "variables" : undefined,
+      );
+      return;
+    }
+
+    if (transition.refresh === "immediate") {
+      this.clearStepTimer();
+      void this.refresh();
+      return;
+    }
+
+    if (transition.refresh === "debounced") {
+      // Immediately invalidate any in-flight refresh from before the step.
+      this.generation++;
+      this.clearStepTimer();
+      const sessionId = session.id;
+      this.stepClearTimer = setTimeout(() => {
+        this.stepClearTimer = undefined;
+        this.tracker.clearStepping(sessionId);
+        void this.refresh();
+      }, STEP_CLEAR_DELAY_MS);
+    }
   }
 
   private clearViewDisposables(): void {
@@ -1014,14 +1113,44 @@ body.vscode-light .console-output {
               await vscode.commands.executeCommand(
                 "workbench.action.debug.restart",
               );
-            else if (
-              ["continue", "pause", "next", "stepIn", "stepOut"].includes(
+            else if (message.action === "pause") {
+              await vscode.commands.executeCommand(DEBUG_ACTION_COMMANDS.pause);
+            } else if (
+              ["continue", "next", "stepIn", "stepOut"].includes(
                 message.action,
               )
             ) {
-              await session.customRequest(message.action, {
-                threadId: this.threadId,
-              });
+              const state = this.tracker.getState(session.id);
+              const targetThreadId = state?.threadId;
+              const activeItem = vscode.debug.activeStackItem;
+              const useNativeCommand =
+                activeItem?.session.id === session.id &&
+                (targetThreadId === undefined ||
+                  activeItem.threadId === targetThreadId);
+              if (useNativeCommand) {
+                await vscode.commands.executeCommand(
+                  DEBUG_ACTION_COMMANDS[message.action],
+                );
+              } else {
+                const response = await session.customRequest(message.action, {
+                  threadId: targetThreadId,
+                });
+                if (message.action === "continue") {
+                  this.handleSessionTransition(
+                    session,
+                    this.tracker.onContinueCompleted(
+                      session.id,
+                      targetThreadId,
+                      response?.allThreadsContinued !== false,
+                    ),
+                  );
+                } else {
+                  this.handleSessionTransition(
+                    session,
+                    this.tracker.onStepCompleted(session.id, targetThreadId),
+                  );
+                }
+              }
             }
             return;
           }
@@ -1029,19 +1158,19 @@ body.vscode-light .console-output {
           if (!session) throw new Error("请先启动调试");
 
           if (message.type === "thread") {
-            this.threadId = Number(message.id);
-            this.frameId = undefined;
+            this.tracker.selectThread(session.id, Number(message.id));
             await this.refresh();
           }
           if (message.type === "frame") {
-            this.frameId = Number(message.id);
+            this.tracker.selectFrame(session.id, Number(message.id));
             await this.refresh();
             if (message.source) {
               await this.openSource(message.source, Number(message.line || 1));
             }
           }
           if (message.type === "variables") {
-            if (!this.paused) return;
+            const state = this.tracker.getState(session.id);
+            if (!state?.paused || state.ended) return;
             const generation = this.generation;
             const response = await session.customRequest("variables", {
               variablesReference: Number(message.reference),
@@ -1055,9 +1184,10 @@ body.vscode-light .console-output {
           }
           if (message.type === "evaluate" && String(message.expression).trim()) {
             const expr = String(message.expression).trim();
+            const state = this.tracker.getState(session.id);
             const r = await session.customRequest("evaluate", {
               expression: expr,
-              frameId: this.frameId,
+              frameId: state?.frameId,
               context: message.context || "repl",
             });
             if (message.context === "repl") {
@@ -1121,6 +1251,14 @@ body.vscode-light .console-output {
         }
       }),
     );
+    const activeItem = vscode.debug.activeStackItem;
+    if (activeItem instanceof vscode.DebugStackFrame) {
+      this.tracker.setActiveStackFrame(
+        activeItem.session.id,
+        activeItem.threadId,
+        activeItem.frameId,
+      );
+    }
     void this.refresh(undefined, true);
   }
 
@@ -1154,21 +1292,26 @@ body.vscode-light .console-output {
     const session = vscode.debug.activeDebugSession;
     if (!this.view?.visible) return;
     this.watches = this.context.workspaceState.get("starttool.watches", this.watches);
-    const currentSessionKey = session?.id ?? "";
+    const state = this.tracker.getState(session?.id);
+    const active = !!session && !state?.ended;
+    const paused = active && !!state?.paused;
+    this.displayedSessionId = active ? session.id : undefined;
+
+    const currentSessionKey = active ? session.id : "";
     const shouldSendLogs = forceSyncLogs || this.syncedLogsSessionId !== currentSessionKey;
     const logs = shouldSendLogs
-      ? session
+      ? active
         ? this.consoleLogs.get(session.id) || []
         : []
       : undefined;
 
-    if (!session || !this.paused) {
+    if (!active || !paused) {
       if (shouldSendLogs) this.syncedLogsSessionId = currentSessionKey;
       this.view.webview.postMessage({
         type: "state",
         generation,
-        active: !!session,
-        name: session?.name || "",
+        active,
+        name: active ? session.name : "",
         paused: false,
         muted: this.muted,
         switchTab,
@@ -1177,7 +1320,7 @@ body.vscode-light .console-output {
         scopes: [],
         watches: [],
         ...(logs !== undefined ? { logs } : {}),
-        message: session
+        message: active
           ? "程序正在运行中；命中断点或点击暂停后在此查看线程、调用栈和变量，也可切换到「控制台」查看输出。"
           : "未启动调试。点击顶部或入口左侧的调试按钮启动会话。",
       });
@@ -1186,26 +1329,30 @@ body.vscode-light .console-output {
 
     try {
       const threads = (await session.customRequest("threads")).threads || [];
-      this.threadId = threads.some((t: any) => t.id === this.threadId)
-        ? this.threadId
+      const currentState = this.tracker.getState(session.id);
+      if (generation !== this.generation || !currentState?.paused || currentState.ended) {
+        return;
+      }
+      const threadId = threads.some((t: any) => t.id === currentState.threadId)
+        ? currentState.threadId
         : threads[0]?.id;
       const frames =
-        this.threadId !== undefined
+        threadId !== undefined
           ? (
               await session.customRequest("stackTrace", {
-                threadId: this.threadId,
+                threadId,
                 startFrame: 0,
                 levels: 100,
               })
             ).stackFrames || []
           : [];
-      this.frameId = frames.some((f: any) => f.id === this.frameId)
-        ? this.frameId
+      const frameId = frames.some((f: any) => f.id === currentState.frameId)
+        ? currentState.frameId
         : frames[0]?.id;
+      this.tracker.syncResolvedSelection(session.id, threadId, frameId);
       const scopes =
-        this.frameId !== undefined
-          ? (await session.customRequest("scopes", { frameId: this.frameId }))
-              .scopes || []
+        frameId !== undefined
+          ? (await session.customRequest("scopes", { frameId })).scopes || []
           : [];
       const loaded = await Promise.all(
         scopes.map(async (s: any) => {
@@ -1229,7 +1376,7 @@ body.vscode-light .console-output {
           try {
             const r = await session.customRequest("evaluate", {
               expression,
-              frameId: this.frameId,
+              frameId,
               context: "watch",
             });
             return {
@@ -1250,7 +1397,13 @@ body.vscode-light .console-output {
           }
         }),
       );
-      if (generation === this.generation) {
+      const latest = this.tracker.getState(session.id);
+      if (
+        generation === this.generation &&
+        latest?.paused &&
+        !latest.ended &&
+        vscode.debug.activeDebugSession?.id === session.id
+      ) {
         if (shouldSendLogs) this.syncedLogsSessionId = currentSessionKey;
         this.view.webview.postMessage({
           type: "state",
@@ -1261,25 +1414,42 @@ body.vscode-light .console-output {
           muted: this.muted,
           switchTab,
           threads,
-          threadId: this.threadId,
+          threadId,
           frames,
-          frameId: this.frameId,
+          frameId,
           scopes: loaded,
           watches,
           ...(logs !== undefined ? { logs } : {}),
         });
       }
     } catch (error: any) {
-      if (generation === this.generation) {
-        this.view.webview.postMessage({
-          type: "error",
-          message: error.message,
-        });
+      if (generation !== this.generation) return;
+      const latest = this.tracker.getState(session.id);
+      if (
+        vscode.debug.activeDebugSession?.id !== session.id ||
+        !latest?.paused ||
+        latest.ended
+      ) {
+        void this.refresh();
+        return;
       }
+      if (
+        isNotSuspendedError(error) &&
+        !(vscode.debug.activeStackItem instanceof vscode.DebugStackFrame)
+      ) {
+        this.tracker.markRunning(session.id);
+        void this.refresh();
+        return;
+      }
+      this.view.webview.postMessage({
+        type: "error",
+        message: error.message,
+      });
     }
   }
 
   dispose(): void {
+    this.clearStepTimer();
     this.clearPendingBatch();
     this.clearViewDisposables();
     this.disposables.forEach((d) => d.dispose());

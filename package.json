@@ -2,7 +2,7 @@
   "name": "idea-tool-for-vscode",
   "displayName": "IDEA-tool-for-vscode",
   "description": "IDEA 风格的一体化开发工具集：启动配置与入口识别（Java/Go/Rust/Python/TS/Vue/React）、工具链选择、构建与依赖窗口、IDEA 调试台，以及 Git Log 提交图谱、Git Blame 与 Commit 工具窗口。",
-  "version": "1.0.19",
+  "version": "1.0.20",
   "publisher": "Moxiao",
   "author": {
     "name": "Moxiao"

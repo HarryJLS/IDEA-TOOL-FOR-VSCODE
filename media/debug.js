@@ -5,6 +5,8 @@ let generation = 0;
 let activeTab = "variables";
 let consoleEntries = [];
 let consoleDirty = false;
+let lastThreadId = undefined;
+let lastFrameId = undefined;
 const pending = new Map();
 const history = [];
 const MAX_HISTORY = 100;
@@ -309,7 +311,15 @@ window.addEventListener("message", ({ data: d }) => {
       return o;
     }),
   );
+  $("threads").disabled = !d.threads.length;
   if (d.threadId !== undefined) $("threads").value = d.threadId;
+
+  // Clear stale evaluation results when resuming, terminating, or changing frame/thread
+  if (!d.paused || d.threadId !== lastThreadId || d.frameId !== lastFrameId) {
+    $("evalResult").replaceChildren();
+  }
+  lastThreadId = d.paused ? d.threadId : undefined;
+  lastFrameId = d.paused ? d.frameId : undefined;
 
   // Frames
   $("frames").replaceChildren();
