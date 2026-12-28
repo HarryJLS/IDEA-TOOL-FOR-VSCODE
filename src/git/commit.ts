@@ -1,4 +1,5 @@
 import * as fs from 'fs/promises';
+import * as os from 'os';
 import * as path from 'path';
 import type {
   CommitHistoryItem,
@@ -413,6 +414,107 @@ export async function commitChanges(
 
   const hash = (await git.run(['rev-parse', 'HEAD'])).trim();
   const shortHash = hash.slice(0, 7);
+
+  if (!options.push) {
+    return { hash, shortHash, pushed: false };
+  }
+
+  try {
+    await pushCurrentBranch(git);
+    return { hash, shortHash, pushed: true };
+  } catch (err) {
+    return {
+      hash,
+      shortHash,
+      pushed: false,
+      pushError: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
+ * 仅提交文件中的一部分内容（选中的代码块或代码行）。
+ *
+ * 实现要点：
+ * - 调用方传入「仅应用所选变更后的完整文件文本」，这里写入 git 对象库得到 blob；
+ * - 在临时 index（GIT_INDEX_FILE）上从 HEAD 树出发替换该文件并提交，避免动到用户真实暂存区里的其它文件；
+ * - 提交成功后把真实 index 中该路径同步到新 HEAD，工作区保持原样，未选中的修改继续显示为本地更改；
+ * - 支持 Amends / signoff / author / no-verify 与 Commit and Push，行为与整文件提交一致。
+ */
+export async function commitPartialChange(
+  git: IGitService,
+  filePath: string,
+  partialText: string,
+  message: string,
+  options: CommitOptions,
+): Promise<CommitResult> {
+  const trimmed = message.trim();
+  if (!trimmed) {
+    throw new Error('请填写提交信息');
+  }
+  if (!filePath) {
+    throw new Error('缺少要提交的文件路径');
+  }
+
+  const [statusList, hasHead] = await Promise.all([
+    getWorkingStatus(git),
+    refExists(git, 'HEAD'),
+  ]);
+  const item = statusList.find((s) => s.path === filePath);
+  if (!item) {
+    throw new Error('该文件已没有未提交的更改');
+  }
+  if (item.status === 'D' || item.status === 'R' || item.status === 'C' || UNMERGED_CODES.has(item.xy)) {
+    throw new Error('仅支持对修改或新增的文件按代码块 / 行提交');
+  }
+
+  // 保留原有可执行位，新文件默认 100644
+  let mode = '100644';
+  try {
+    const ls = await git.run(['ls-files', '-s', '--', filePath]);
+    const match = /^(\d{6})\s/.exec(ls.trim());
+    if (match) mode = match[1];
+  } catch {
+    /* fall back to regular file mode */
+  }
+
+  const blob = (await git.run(['hash-object', '-w', '--stdin'], partialText)).trim();
+  if (!/^[\da-f]{40,64}$/i.test(blob)) {
+    throw new Error('写入 Git 对象失败，无法提交所选内容');
+  }
+
+  const commitFlags: string[] = [];
+  if (options.amend) {
+    if (!hasHead) throw new Error('当前仓库还没有任何提交，无法 Amend');
+    commitFlags.push('--amend');
+  }
+  if (options.signoff) commitFlags.push('--signoff');
+  if (options.noVerify) commitFlags.push('--no-verify');
+  if (options.author.trim()) commitFlags.push(`--author=${options.author.trim()}`);
+
+  const tempIndex = path.join(
+    os.tmpdir(),
+    `idea-git-partial-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
+  const env = { GIT_INDEX_FILE: tempIndex };
+  try {
+    await git.run(hasHead ? ['read-tree', 'HEAD'] : ['read-tree', '--empty'], undefined, { env });
+    await git.run(
+      ['update-index', '--add', '--cacheinfo', `${mode},${blob},${filePath}`],
+      undefined,
+      { env },
+    );
+    await git.run(['commit', ...commitFlags, '-F', '-'], trimmed, { env });
+  } finally {
+    await fs.rm(tempIndex, { force: true }).catch(() => undefined);
+    await fs.rm(`${tempIndex}.lock`, { force: true }).catch(() => undefined);
+  }
+
+  const hash = (await git.run(['rev-parse', 'HEAD'])).trim();
+  const shortHash = hash.slice(0, 7);
+
+  // 真实暂存区同步为新 HEAD 的该文件内容，工作区未选中的更改保持未暂存状态
+  await git.run(['reset', '-q', 'HEAD', '--', filePath]).catch(() => undefined);
 
   if (!options.push) {
     return { hash, shortHash, pushed: false };

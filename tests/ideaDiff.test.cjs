@@ -74,6 +74,7 @@ function harness() {
     Uri: { joinPath: (base, ...parts) => `${base}/${parts.join('/')}`, file: file => uri('file', file) },
     Range: class { constructor(...args) { this.args = args; } },
     ViewColumn: { Active: -1 },
+    ProgressLocation: { Notification: 15 },
     workspace: {
       getConfiguration: (section, scope) => { scopes.push([section, scope]); return { get: (name, fallback) => config[name] ?? fallback }; },
       onDidChangeConfiguration: fn => { settingsChanges.push(fn); return disposable; },
@@ -96,6 +97,8 @@ function harness() {
       visibleTextEditors: [],
       onDidChangeActiveColorTheme: fn => { themeChanges.push(fn); return disposable; },
       showTextDocument: async (...args) => commands.push(['source', ...args]),
+      showInputBox: async () => undefined,
+      withProgress: async (_options, task) => task(),
       createWebviewPanel: (viewType, title, viewColumn, options) => {
         const posted = [];
         let receive;
@@ -669,4 +672,61 @@ test('F4 jumpToSource opens the actual workspace file from historical commit dif
   await navigator.jumpToSource();
   assert.equal(h.commands.at(-1)[1].uri.scheme, 'file');
   assert.equal(h.commands.at(-1)[1].uri.path, '/repo/app/demo.py');
+});
+
+test('IDEA Diff commits only the selected change block from the Commit diff page and keeps other changes in the worktree', async (t) => {
+  const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jetlog-diff-partial-')));
+  t.after(() => fs.rm(tmp, { recursive: true, force: true }));
+  const { GitCliService } = loadSource('src/git/gitService.ts');
+  const { buildCommitText } = loadSource('src/webview/commitSelection.ts');
+  const git = new GitCliService(tmp);
+  await git.run(['init', '-b', 'main']);
+  await git.run(['config', 'user.name', 'Test User']);
+  await git.run(['config', 'user.email', 'test@example.com']);
+  const original = '0\n1\n2\n3\n4\n';
+  const modified = '0\nA\n2\nB\n4\n';
+  await fs.writeFile(path.join(tmp, 'f.txt'), original);
+  await git.run(['add', '.']);
+  await git.run(['commit', '-m', 'init']);
+  const head = (await git.run(['rev-parse', 'HEAD'])).trim();
+  await fs.writeFile(path.join(tmp, 'f.txt'), modified);
+  const waitFor = async (fn, timeoutMs = 4000) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const value = fn();
+      if (value) return value;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error('Timed out waiting for condition');
+  };
+
+  const h = harness();
+  t.after(() => h.service.dispose());
+  h.vscode.window.showInputBox = async () => 'feat: partial block';
+  const changes = computeDiffChanges(original, modified);
+  // 与页面一致：第一块保持勾选，第二块整块取消勾选
+  const { text, summary } = buildCommitText(original, modified, changes, [null, new Set()]);
+  assert.equal(summary.scope, 'block');
+  await h.service.open({
+    info: {
+      leftUri: h.uri('git-jetlog', '/f.txt', `sha=${head}`),
+      rightUri: { ...h.uri('file', path.join(tmp, 'f.txt')), text: modified },
+      filePath: 'f.txt', index: 0, total: 1,
+    },
+    source: 'commit', title: 'f.txt', token: 0, git,
+    partialCommit: { filePath: 'f.txt', status: 'M', unversioned: false },
+  });
+  const panel = h.panels.at(-1);
+  await panel.send({ type: 'ready' });
+  const content = await waitFor(() => panel.posted.find((m) => m.type === 'content'));
+  assert.equal(content.canCommit, true);
+
+  await panel.send({ type: 'commitSelection', id: 0, text, scope: 'block' });
+  const notice = await waitFor(() => panel.posted.find((m) => m.type === 'notice' && /已提交/.test(m.message || '')));
+  assert.match(notice.message, /仅提交选中的代码块/);
+  assert.ok(panel.posted.some(m => m.type === 'committed' && m.id === 0));
+  assert.equal(await git.run(['show', 'HEAD:f.txt']), '0\nA\n2\n3\n4\n');
+  assert.equal(await fs.readFile(path.join(tmp, 'f.txt'), 'utf8'), modified);
+  assert.equal((await git.run(['log', '-1', '--pretty=%s'])).trim(), 'feat: partial block');
+  assert.equal((await git.run(['status', '--porcelain'])).trim(), 'M f.txt');
 });

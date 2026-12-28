@@ -40,6 +40,8 @@ import type { IdeaDiffPanel } from '../panel/ideaDiffPanel';
 export { buildSnapshotUri };
 
 const REFRESH_DEBOUNCE_MS = 500;
+/** 按仓库保存 Commit 视图选项与勾选状态，重启 VS Code 后仍能恢复（如按目录分组） */
+const PERSISTED_STATE_KEY = 'gitJetLog.commitViewStateByRepo';
 
 /**
  * 左侧活动栏「Git Commit」视图提供者（复刻 IntelliJ IDEA Commit 工具窗口）。
@@ -77,6 +79,7 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
 
   /** 按仓库保存轻量草稿与勾选覆盖，切换侧边栏或仓库不丢失 */
   private readonly stateByRepo = new Map<string, CommitViewPersistedState>();
+  private persistedLoaded = false;
   /** 本次会话中成功提交过的消息，置顶合并进提交消息历史 */
   private readonly sessionHistory: CommitHistoryItem[] = [];
 
@@ -89,6 +92,7 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
       new GitCliService(root),
     private readonly diffNavigator?: DiffNavigator,
     private readonly ideaDiff?: IdeaDiffPanel,
+    private readonly memento?: vscode.Memento,
   ) {
     this.registerWorkspaceListeners();
     this.diffNavigator?.registerSource({
@@ -210,7 +214,9 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
 
       case 'syncState':
         if (this.activeRoot) {
+          this.loadPersistedStates();
           this.stateByRepo.set(this.activeRoot, { ...msg.state });
+          this.savePersistedStates();
         }
         return;
 
@@ -405,7 +411,53 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
     };
   }
 
+  private loadPersistedStates(): void {
+    if (this.persistedLoaded) return;
+    this.persistedLoaded = true;
+    if (!this.memento) return;
+    const saved = this.memento.get<Record<string, Partial<CommitViewPersistedState>>>(PERSISTED_STATE_KEY);
+    if (!saved || typeof saved !== 'object') return;
+    for (const [root, raw] of Object.entries(saved)) {
+      const state = this.normalizePersistedState(raw);
+      if (state) this.stateByRepo.set(root, state);
+    }
+  }
+
+  private normalizePersistedState(raw: unknown): CommitViewPersistedState | undefined {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const input = raw as Partial<CommitViewPersistedState>;
+    const base = this.defaultPersistedState();
+    const bool = (value: unknown, fallback: boolean): boolean =>
+      typeof value === 'boolean' ? value : fallback;
+    const strings = (value: unknown): string[] =>
+      Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+    return {
+      message: typeof input.message === 'string' ? input.message : base.message,
+      amend: bool(input.amend, base.amend),
+      signoff: bool(input.signoff, base.signoff),
+      author: typeof input.author === 'string' ? input.author : base.author,
+      runHooks: bool(input.runHooks, base.runHooks),
+      clearAfterCommit: bool(input.clearAfterCommit, base.clearAfterCommit),
+      groupByDirectory: bool(input.groupByDirectory, base.groupByDirectory),
+      singleClickDiff: bool(input.singleClickDiff, base.singleClickDiff),
+      doubleClickAction:
+        input.doubleClickAction === 'diff' || input.doubleClickAction === 'source'
+          ? input.doubleClickAction
+          : base.doubleClickAction,
+      uncheckedChanges: strings(input.uncheckedChanges),
+      checkedUnversioned: strings(input.checkedUnversioned),
+    };
+  }
+
+  private savePersistedStates(): void {
+    if (!this.memento) return;
+    const snapshot: Record<string, CommitViewPersistedState> = {};
+    for (const [root, state] of this.stateByRepo) snapshot[root] = { ...state };
+    void this.memento.update(PERSISTED_STATE_KEY, snapshot).then(undefined, () => undefined);
+  }
+
   private getPersistedState(repoRoot: string): CommitViewPersistedState {
+    this.loadPersistedStates();
     let state = this.stateByRepo.get(repoRoot);
     if (!state) {
       state = this.defaultPersistedState();
@@ -425,6 +477,7 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
 
     state.uncheckedChanges = state.uncheckedChanges.filter((p) => trackedPaths.has(p));
     state.checkedUnversioned = state.checkedUnversioned.filter((p) => unversionedPaths.has(p));
+    this.savePersistedStates();
     return { ...state };
   }
 
@@ -462,8 +515,11 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
       index: index >= 0 ? index : 0,
       total: Math.max(ordered.length, 1),
     };
+    const canPartialCommit =
+      status !== 'D' && status !== 'R' && status !== 'C' && !['AU', 'UD', 'UA', 'DU', 'AA', 'UU', 'DD'].includes(status);
     const custom = !options?.native && await this.ideaDiff?.open({ info, source: 'commit', git: this.git,
-      title, token: openToken, edge: options?.edge });
+      title, token: openToken, edge: options?.edge,
+      partialCommit: canPartialCommit ? { filePath, status, unversioned } : undefined });
     if (custom) info.custom = true;
     if (!custom) {
       await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, title, { preview: true });

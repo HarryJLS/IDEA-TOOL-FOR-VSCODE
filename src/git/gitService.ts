@@ -17,6 +17,8 @@ export interface GitRunOptions {
   signal?: AbortSignal;
   /** 执行通道：默认通道串行执行；检索走独立通道，避免整条历史扫描期间阻塞面板的其它只读调用 */
   lane?: 'search';
+  /** 追加到进程环境变量（如临时 GIT_INDEX_FILE），会覆盖同名继承变量 */
+  env?: Record<string, string>;
 }
 
 export interface IGitService {
@@ -153,6 +155,7 @@ export class GitCliService implements IGitService {
             GIT_OPTIONAL_LOCKS: '0',
             // 禁止任何交互式凭据提示，否则可能长时间挂起
             GIT_TERMINAL_PROMPT: '0',
+            ...(options?.env ?? {}),
           },
         },
       );

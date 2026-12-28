@@ -416,3 +416,72 @@ test('GitCommitViewProvider + DiffNavigator jumps across hunks and switches file
   assert.equal(closedTabs.length, 2);
   assert.match(closedTabs[1], /^b\.txt /);
 });
+
+test('GitCommitViewProvider persists directory grouping and selection across view instances', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jetlog-commit-persist-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const git = new GitCliService(root);
+  await git.run(['init', '-b', 'main']);
+  await git.run(['config', 'user.name', 'Test User']);
+  await git.run(['config', 'user.email', 'test@example.com']);
+  await fs.mkdir(path.join(root, 'src'), { recursive: true });
+  await fs.writeFile(path.join(root, 'src', 'a.ts'), 'const x = 1;\n');
+  await fs.writeFile(path.join(root, 'del.ts'), 'gone\n');
+  await git.run(['add', '.']);
+  await git.run(['commit', '-m', 'init']);
+
+  await fs.writeFile(path.join(root, 'src', 'a.ts'), 'const x = 2;\n');
+  await fs.rm(path.join(root, 'del.ts'));
+  await fs.writeFile(path.join(root, 'untracked.ts'), 'new file\n');
+
+  const { vscode } = createMockVscode(root);
+  const { GitContentProvider } = loadSource('src/provider/gitContentProvider.ts', vscode);
+  const { GitCommitViewProvider } = loadSource('src/views/gitCommitView.ts', vscode);
+
+  const store = new Map();
+  const memento = {
+    get: (key) => store.get(key),
+    update: async (key, value) => { store.set(key, value); },
+    keys: () => [...store.keys()],
+  };
+  const output = { appendLine() {} };
+  const extensionUri = vscode.Uri.file(path.resolve(__dirname, '..'));
+
+  // 第一个实例：切换按目录分组、取消勾选修改文件、勾选未跟踪文件
+  const first = new GitCommitViewProvider(
+    extensionUri, new GitContentProvider(), output, undefined, undefined, undefined, undefined, memento,
+  );
+  const firstView = createMockWebviewView();
+  first.resolveWebviewView(firstView.view);
+  await firstView.send({ type: 'ready' });
+  const firstState = await waitFor(() => firstView.posted.find((m) => m.type === 'state'));
+  await firstView.send({
+    type: 'syncState',
+    state: {
+      ...firstState.persisted,
+      groupByDirectory: true,
+      uncheckedChanges: ['src/a.ts'],
+      checkedUnversioned: ['untracked.ts'],
+    },
+  });
+  const savedGrouping = () => {
+    const snapshot = store.get('gitJetLog.commitViewStateByRepo');
+    if (!snapshot || typeof snapshot !== 'object') return false;
+    return Object.entries(snapshot).some(([key, value]) => path.resolve(key) === root && value?.groupByDirectory === true);
+  };
+  await waitFor(savedGrouping);
+  first.dispose();
+
+  // 模拟重新打开窗口：全新的 provider 实例从 memento 恢复
+  const second = new GitCommitViewProvider(
+    extensionUri, new GitContentProvider(), output, undefined, undefined, undefined, undefined, memento,
+  );
+  t.after(() => second.dispose());
+  const secondView = createMockWebviewView();
+  second.resolveWebviewView(secondView.view);
+  await secondView.send({ type: 'ready' });
+  const restored = await waitFor(() => secondView.posted.find((m) => m.type === 'state'));
+  assert.equal(restored.persisted.groupByDirectory, true);
+  assert.deepEqual(toPlain(restored.persisted.uncheckedChanges), ['src/a.ts']);
+  assert.deepEqual(toPlain(restored.persisted.checkedUnversioned), ['untracked.ts']);
+});

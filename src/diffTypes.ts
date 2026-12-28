@@ -33,6 +33,9 @@ export interface DiffEditorSettings {
   renderWhitespace: 'none' | 'boundary' | 'selection' | 'trailing' | 'all';
 }
 
+/** 提交所选更改的范围：整块、按行，或两者混合。 */
+export type CommitSelectionScope = 'block' | 'lines' | 'mixed';
+
 export interface IdeaDiffData {
   type: 'content';
   id: number;
@@ -47,6 +50,8 @@ export interface IdeaDiffData {
   total: number;
   /** 只用于此次打开；刷新及恢复页面不重复执行边界定位。 */
   edge?: 'first' | 'last';
+  /** 仅从 Commit 工具窗口打开的工作区对比支持按代码块 / 行提交 */
+  canCommit?: boolean;
   settings: DiffEditorSettings;
 }
 
@@ -57,6 +62,8 @@ export type IdeaDiffToWebview = IdeaDiffData
   | { type: 'jumpToSource'; id: number }
   | { type: 'reveal'; id: number; edge: 'first' | 'last' }
   | { type: 'notice'; id: number; message: string }
+  /** 所选更改已成功提交；页面随后关闭勾选控件，避免基于旧基线重复提交 */
+  | { type: 'committed'; id: number }
   /** 当前 VS Code 主题的语法配色，页面据此定义 Monaco 主题；不带 id，与具体请求无关。 */
   | { type: 'theme'; rules: MonacoTokenRule[] };
 
@@ -66,6 +73,7 @@ export type IdeaDiffFromWebview = { type: 'ready' }
   | { type: 'source'; id: number; side: 'original' | 'modified'; line: number }
   | { type: 'error'; id: number; message: string }
   | { type: 'position'; id: number; selected: number }
+  | { type: 'commitSelection'; id: number; text: string; scope: CommitSelectionScope }
   | { type: 'rendered'; id: number; changes: number; selected: number };
 
 export interface DiffWorkerRequest {

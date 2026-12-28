@@ -1,7 +1,9 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import type { DiffEditorSettings, IdeaDiffData, IdeaDiffFromWebview, IdeaDiffToWebview } from '../diffTypes';
+import type { CommitSelectionScope, DiffEditorSettings, IdeaDiffData, IdeaDiffFromWebview, IdeaDiffToWebview } from '../diffTypes';
+import { commitPartialChange } from '../git/commit';
 import { isPathMissingInRevision, type IGitService } from '../git/gitService';
+import type { WorkingChangeStatus } from '../types';
 import { isLatestDiffOpen, type DiffNavigator, type DiffSourceId, type OpenedDiffInfo } from '../provider/diffNavigator';
 import { decodeSnapshotPath, EMPTY_TREE_REF, GitContentProvider } from '../provider/gitContentProvider';
 import { buildIdeaDiffHtml } from './ideaDiffHtml';
@@ -15,6 +17,8 @@ export interface IdeaDiffRequest {
   viewColumn?: vscode.ViewColumn;
   token: number;
   edge?: 'first' | 'last';
+  /** 由 Commit 工具窗口打开、允许按代码块 / 单行提交时的文件信息 */
+  partialCommit?: { filePath: string; status: WorkingChangeStatus; unversioned: boolean };
 }
 
 interface DiffPage {
@@ -50,6 +54,7 @@ export class IdeaDiffPanel implements vscode.Disposable {
     private readonly navigator: DiffNavigator,
     private readonly output: vscode.OutputChannel,
     private readonly contentProvider?: GitContentProvider,
+    private readonly onRepoCommitted?: (repoRoot: string) => void,
   ) {
     navigator.bindCustomHost(this);
     this.subscriptions.push(vscode.window.onDidChangeActiveColorTheme(() => {
@@ -224,9 +229,75 @@ export class IdeaDiffPanel implements vscode.Disposable {
         this.output.appendLine(`IDEA Diff: ${String(message.message).slice(0, 500)}`);
         this.post(page, { type: 'notice', id: request.token, message: '差异页面加载失败，可点击「原生对比」继续查看。' });
         break;
+      case 'commitSelection':
+        await this.commitSelection(page, message.text, message.scope);
+        break;
       case 'rendered':
         this.output.appendLine(`IDEA Diff: ${info.filePath} · ${message.changes} 个更改`);
         break;
+    }
+  }
+
+  /** 只提交对比页中间 gutter 中勾选的代码块 / 代码行。 */
+  private async commitSelection(page: DiffPage, text: string, scope: CommitSelectionScope): Promise<void> {
+    const request = page.request;
+    const partial = request.partialCommit;
+    if (request.source !== 'commit' || !partial) {
+      this.post(page, { type: 'notice', id: request.token, message: '当前对比不支持提交所选更改。' });
+      return;
+    }
+    if (typeof text !== 'string') return;
+    if (Buffer.byteLength(text) > 2_000_000) {
+      this.post(page, { type: 'notice', id: request.token, message: '所选内容过大，请使用原生对比或分次提交。' });
+      return;
+    }
+    const normalizedScope: CommitSelectionScope = scope === 'lines' || scope === 'mixed' ? scope : 'block';
+    const scopeLabel = normalizedScope === 'lines'
+      ? '选中的代码行'
+      : normalizedScope === 'mixed'
+        ? '选中的代码块与代码行'
+        : '选中的代码块';
+    const message = await vscode.window.showInputBox({
+      title: '提交所选更改',
+      prompt: `仅提交 ${partial.filePath} 中${scopeLabel}的修改`,
+      placeHolder: '提交信息；回车确认，Esc 取消',
+    });
+    if (message === undefined) return;
+    if (!message.trim()) {
+      this.post(page, { type: 'notice', id: request.token, message: '请填写提交信息。' });
+      return;
+    }
+    try {
+      this.contentProvider?.bind(request.git);
+      const result = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'IDEA Git: 正在提交所选更改…' },
+        () =>
+          commitPartialChange(request.git, partial.filePath, text, message, {
+            amend: false,
+            signoff: false,
+            author: '',
+            noVerify: false,
+            push: false,
+          }),
+      );
+      this.output.appendLine(
+        `IDEA Git: 已提交所选更改 ${result.shortHash}（${partial.filePath}，${scopeLabel}）`,
+      );
+      if (!page.disposed && page.request === request) {
+        this.post(page, {
+          type: 'notice',
+          id: request.token,
+          message: `已提交 ${result.shortHash}（仅提交${scopeLabel}），其余更改仍保留在本地；重新打开该文件可继续提交其余部分。`,
+        });
+        this.post(page, { type: 'committed', id: request.token });
+      }
+      this.onRepoCommitted?.(request.git.root);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.output.appendLine(`IDEA Git: 提交所选更改失败：${reason}`);
+      if (!page.disposed && page.request === request) {
+        this.post(page, { type: 'notice', id: request.token, message: `提交所选更改失败：${reason}` });
+      }
     }
   }
 
@@ -261,6 +332,7 @@ export class IdeaDiffPanel implements vscode.Disposable {
         language: languageForFile(request.info.filePath), filePath: request.info.filePath,
         leftLabel: revisionLabel(request.info.leftUri), rightLabel: revisionLabel(request.info.rightUri),
         index: request.info.index, total: request.info.total, settings: settingsFor(request),
+        canCommit: Boolean(request.partialCommit),
       };
       this.sendContent(page);
     } catch (error) {

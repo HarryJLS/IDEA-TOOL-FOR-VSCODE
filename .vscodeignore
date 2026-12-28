@@ -14,3 +14,5 @@ media/screenshots/**
 **/*.vsix
 .gitignore
 package-lock.json
+
+.workbuddy/**

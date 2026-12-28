@@ -24,6 +24,17 @@ import {
   mapDiffLine,
   visibleDiffChanges,
 } from './diffLayout';
+import {
+  buildCommitText,
+  changeCheckState,
+  createCommitSelection,
+  isLineIncluded,
+  summarizeCommitSelection,
+  toggleChangeSelection,
+  toggleLineSelection,
+  type ChangeSelection,
+  type CommitCheckState,
+} from './commitSelection';
 
 declare function acquireVsCodeApi(): {
   postMessage(message: IdeaDiffFromWebview): void;
@@ -90,6 +101,10 @@ let persistTimer: ReturnType<typeof setTimeout> | undefined;
 let leftModel: monaco.editor.ITextModel | undefined;
 let rightModel: monaco.editor.ITextModel | undefined;
 let currentGutterWidth = 38;
+// 兼容升级窗口期间旧版 HTML 尚未包含提交控件的情况，避免整个页面初始化中断
+const commitSelectionBtn = document.getElementById('commit-selection') as HTMLButtonElement | null;
+/** 与 changes 下标对应的提交勾选状态；仅从 Commit 工具窗口打开的对比页存在。 */
+let commitSelections: ChangeSelection[] | undefined;
 
 const baseOptions: monaco.editor.IStandaloneEditorConstructionOptions = {
   readOnly: true,
@@ -140,6 +155,9 @@ const leftGutterHunks = leftGutterEl.querySelector('.gutter-hunks') as HTMLEleme
 const leftGutterLines = leftGutterEl.querySelector('.gutter-lines') as HTMLElement;
 const rightGutterHunks = rightGutterEl.querySelector('.gutter-hunks') as HTMLElement;
 const rightGutterLines = rightGutterEl.querySelector('.gutter-lines') as HTMLElement;
+// 旧版 HTML 没有勾选层；查询允许为空，页面其余交互仍可正常初始化
+const leftBlockSelects = leftGutterEl.querySelector('.gutter-selects') as HTMLElement | null;
+const rightLineSelects = rightGutterEl.querySelector('.gutter-selects') as HTMLElement | null;
 const bridgeEl = element('bridge');
 const connectionsSvg = document.getElementById('connections')! as unknown as SVGSVGElement;
 const leftRulerEl = element('left-ruler');
@@ -150,6 +168,8 @@ const leftHunkPool: HTMLDivElement[] = [];
 const rightHunkPool: HTMLDivElement[] = [];
 const leftLinePool: HTMLDivElement[] = [];
 const rightLinePool: HTMLDivElement[] = [];
+const blockSelectPool: HTMLButtonElement[] = [];
+const lineSelectPool: HTMLButtonElement[] = [];
 
 /** 扩展侧下发的当前 VS Code 主题语法配色；为空时回退到 Monaco 内置主题的 token 颜色。 */
 let themeRules: monaco.editor.ITokenThemeRule[] = [];
@@ -164,11 +184,42 @@ function rulerColors(): { inserted: string; deleted: string; changed: string } {
   };
 }
 
+/** 从 CSS 颜色值推导同色系的半透明色，供滚动条等中性控件自适应深浅主题。 */
+function withAlpha(cssColor: string, alpha: number, fallback: string): string {
+  const value = cssColor.trim();
+  const hex = /^#([0-9a-f]{3,8})$/i.exec(value);
+  if (hex) {
+    let digits = hex[1];
+    if (digits.length === 3 || digits.length === 4) {
+      digits = digits.split('').map(ch => ch + ch).join('');
+    }
+    if (digits.length >= 6) {
+      const r = parseInt(digits.slice(0, 2), 16);
+      const g = parseInt(digits.slice(2, 4), 16);
+      const b = parseInt(digits.slice(4, 6), 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+  }
+  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i.exec(value);
+  if (rgb) return `rgba(${Number(rgb[1])}, ${Number(rgb[2])}, ${Number(rgb[3])}, ${alpha})`;
+  return fallback;
+}
+
 function applyTheme(): void {
   const style = getComputedStyle(document.body);
   const color = (name: string, fallback: string) => style.getPropertyValue(`--vscode-${name}`).trim() || fallback;
   const light = document.body.classList.contains('vscode-light') || document.body.classList.contains('vscode-high-contrast-light');
   const highContrast = document.body.classList.contains('vscode-high-contrast');
+  const foreground = color('editor-foreground', light ? '#333333' : '#d4d4d4');
+  // 滚动条滑块不使用主题里的 scrollbarSlider 颜色（部分主题会偏红/高饱和），改为按编辑器前景色推导的中性灰，
+  // 并随浅色 / 深色 / 高对比度主题与切换主题实时更新。
+  const thumb = withAlpha(foreground, highContrast ? 0.5 : 0.24, light ? 'rgba(60, 60, 60, 0.24)' : 'rgba(200, 200, 200, 0.24)');
+  const thumbHover = withAlpha(foreground, highContrast ? 0.72 : 0.4, light ? 'rgba(60, 60, 60, 0.4)' : 'rgba(200, 200, 200, 0.4)');
+  const thumbActive = withAlpha(foreground, highContrast ? 0.88 : 0.55, light ? 'rgba(60, 60, 60, 0.55)' : 'rgba(200, 200, 200, 0.55)');
+  const rootStyle = document.documentElement.style;
+  rootStyle.setProperty('--diff-thumb-bg', thumb);
+  rootStyle.setProperty('--diff-thumb-hover', thumbHover);
+  rootStyle.setProperty('--diff-thumb-active', thumbActive);
   monaco.editor.defineTheme('idea-vscode', {
     base: highContrast ? 'hc-black' : document.body.classList.contains('vscode-high-contrast-light') ? 'hc-light' : light ? 'vs' : 'vs-dark',
     inherit: true,
@@ -191,9 +242,9 @@ function applyTheme(): void {
       'editorBracketMatch.background': color('editorBracketMatch-background', '#00000000'),
       'editorBracketMatch.border': color('editorBracketMatch-border', light ? '#b9b9b980' : '#88888855'),
       'editorWhitespace.foreground': color('editorWhitespace-foreground', light ? '#3333332e' : '#e3e4e224'),
-      'scrollbarSlider.background': color('scrollbarSlider-background', '#79797944'),
-      'scrollbarSlider.hoverBackground': color('scrollbarSlider-hoverBackground', '#64646488'),
-      'scrollbarSlider.activeBackground': color('scrollbarSlider-activeBackground', '#bfbfbf66'),
+      'scrollbarSlider.background': thumb,
+      'scrollbarSlider.hoverBackground': thumbHover,
+      'scrollbarSlider.activeBackground': thumbActive,
       'editorOverviewRuler.border': '#00000000',
     },
   });
@@ -300,6 +351,148 @@ function syncPoolCount(container: HTMLElement, pool: HTMLDivElement[], count: nu
   }
 }
 
+/** 整块被取消勾选（不是按行部分包含）。 */
+function isBlockExcluded(index: number): boolean {
+  const selection = commitSelections?.[index];
+  return selection !== undefined && selection !== null && selection.size === 0;
+}
+
+function blockExcludedClass(index: number): string {
+  return isBlockExcluded(index) ? ' excluded' : '';
+}
+
+/** 仅从 Commit 工具窗口打开的对比页才移除行号槽的 aria-hidden，让勾选框可被辅助技术访问。 */
+function syncCommitAccessibility(): void {
+  const canCommit = document.body.classList.contains('can-commit');
+  for (const gutter of [leftGutterEl, rightGutterEl]) {
+    if (canCommit) gutter.removeAttribute('aria-hidden');
+    else gutter.setAttribute('aria-hidden', 'true');
+  }
+}
+
+function setCommitCheckState(button: HTMLButtonElement, state: CommitCheckState): void {
+  button.classList.toggle('checked', state === 'checked');
+  button.classList.toggle('partial', state === 'partial');
+  button.classList.toggle('unchecked', state === 'unchecked');
+  button.setAttribute('aria-checked', state === 'checked' ? 'true' : state === 'partial' ? 'mixed' : 'false');
+}
+
+function createCommitCheck(kind: 'block' | 'line'): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = `commit-check ${kind}-check`;
+  button.setAttribute('role', 'checkbox');
+  button.addEventListener('pointerdown', event => event.stopPropagation());
+  button.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (loading || !data?.canCommit || !commitSelections) return;
+    const index = Number(button.dataset.index);
+    if (!Number.isInteger(index) || index < 0 || index >= changes.length) return;
+    const selection = commitSelections[index] ?? null;
+    if (kind === 'block') {
+      commitSelections[index] = toggleChangeSelection(selection);
+    } else {
+      const line = Number(button.dataset.line);
+      if (!Number.isInteger(line)) return;
+      commitSelections[index] = toggleLineSelection(changes[index], selection, line);
+    }
+    decorate();
+    updateCounter();
+    scheduleDraw();
+  });
+  return button;
+}
+
+/**
+ * 中间行号槽的提交勾选控件：
+ * - 左侧（旧版本）行号槽：每个变更块一个勾选框，控制整块包含 / 排除，部分按行选中时显示半选；
+ * - 右侧（修改后）行号槽：每个变更行一个勾选框，可直接指定单行 / 多行是否进入提交。
+ */
+function renderGutterSelects(visible: readonly number[], height: number, leftTop: number, rightTop: number): void {
+  const active = Boolean(data?.canCommit && commitSelections && !loading) && Boolean(leftBlockSelects && rightLineSelects);
+  if (!active || !leftBlockSelects || !rightLineSelects) {
+    for (const button of blockSelectPool) button.style.display = 'none';
+    for (const button of lineSelectPool) button.style.display = 'none';
+    return;
+  }
+  const lineHeight = original.getOption(monaco.editor.EditorOption.lineHeight);
+  const leftTopOffset = original.getTopForLineNumber(1);
+  const rightTopOffset = modified.getTopForLineNumber(1);
+
+  while (blockSelectPool.length < visible.length) {
+    const button = createCommitCheck('block');
+    leftBlockSelects.appendChild(button);
+    blockSelectPool.push(button);
+  }
+  for (let i = 0; i < blockSelectPool.length; i++) {
+    const button = blockSelectPool[i];
+    if (i >= visible.length) {
+      button.style.display = 'none';
+      continue;
+    }
+    const index = visible[i];
+    const change = changes[index];
+    const selection = commitSelections![index] ?? null;
+    const state = changeCheckState(selection);
+    const emptyOriginal = change.originalStart === change.originalEnd;
+    // 有原始行时对齐变更块首行中央；纯新增块没有旧行，对齐插入锚点
+    const rawTop = leftTopOffset + change.originalStart * lineHeight - leftTop + (emptyOriginal ? 0 : lineHeight / 2);
+    const top = Math.round(rawTop);
+    button.style.display = top < -lineHeight || top > height + lineHeight ? 'none' : '';
+    button.style.top = `${top}px`;
+    button.dataset.index = String(index);
+    button.dataset.kind = 'block';
+    setCommitCheckState(button, state);
+    const originalCount = change.originalEnd - change.originalStart;
+    const modifiedCount = change.modifiedEnd - change.modifiedStart;
+    const kind = diffChangeKind(change);
+    const description = kind === 'inserted'
+      ? `新增 ${modifiedCount} 行`
+      : kind === 'deleted'
+        ? `删除 ${originalCount} 行`
+        : `修改 ${originalCount} → ${modifiedCount} 行`;
+    const title = state === 'checked'
+      ? `取消整块提交（${description}）`
+      : state === 'partial'
+        ? `整块包含到提交（${description}）`
+        : `包含整块到提交（${description}）`;
+    button.title = title;
+    button.setAttribute('aria-label', title);
+  }
+
+  const firstVisible = Math.max(0, Math.floor((rightTop - rightTopOffset) / lineHeight) - 1);
+  const lastVisible = Math.ceil((rightTop + height - rightTopOffset) / lineHeight) + 1;
+  let used = 0;
+  for (const index of visible) {
+    const change = changes[index];
+    if (change.modifiedStart === change.modifiedEnd) continue;
+    const start = Math.max(change.modifiedStart, firstVisible);
+    const end = Math.min(change.modifiedEnd, lastVisible);
+    const selection = commitSelections![index] ?? null;
+    for (let line = start; line < end; line++) {
+      let button = lineSelectPool[used];
+      if (!button) {
+        button = createCommitCheck('line');
+        rightLineSelects.appendChild(button);
+        lineSelectPool.push(button);
+      }
+      used++;
+      const top = Math.round(rightTopOffset + line * lineHeight - rightTop + lineHeight / 2);
+      button.style.display = '';
+      button.style.top = `${top}px`;
+      button.dataset.index = String(index);
+      button.dataset.line = String(line);
+      const included = isLineIncluded(change, selection, line);
+      setCommitCheckState(button, included ? 'checked' : 'unchecked');
+      const title = included ? `取消第 ${line + 1} 行提交` : `包含第 ${line + 1} 行到提交`;
+      button.title = title;
+      button.setAttribute('aria-label', title);
+    }
+  }
+  for (let i = used; i < lineSelectPool.length; i++) lineSelectPool[i].style.display = 'none';
+}
+
 function renderGutterSide(
   editor: monaco.editor.IStandaloneCodeEditor,
   model: monaco.editor.ITextModel | undefined,
@@ -328,7 +521,7 @@ function renderGutterSide(
     const start = isOriginal ? change.originalStart : change.modifiedStart;
     const end = isOriginal ? change.originalEnd : change.modifiedEnd;
     const kind = diffChangeKind(change);
-    const stateCls = `${index === selected ? ' selected' : ''}${index === hovered ? ' hovered' : ''}`;
+    const stateCls = `${index === selected ? ' selected' : ''}${index === hovered ? ' hovered' : ''}${blockExcludedClass(index)}`;
     const node = hunkPool[i];
     if (start === end) {
       const y = topOffset + start * lineHeight - scrollTop;
@@ -434,6 +627,7 @@ function drawFrame(): void {
 
   renderGutterSide(original, leftModel, true, visible, leftGutterHunks, leftHunkPool, leftGutterLines, leftLinePool, height);
   renderGutterSide(modified, rightModel, false, visible, rightGutterHunks, rightHunkPool, rightGutterLines, rightLinePool, height);
+  renderGutterSelects(visible, height, leftTop, rightTop);
   updateLeftThumb();
 
   const leftLineCount = leftModel?.getLineCount() ?? 1;
@@ -460,7 +654,7 @@ function drawFrame(): void {
 
     const kind = diffChangeKind(change);
     const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-    group.setAttribute('class', `diff-link ${kind}${index === selected ? ' selected' : ''}${index === hovered ? ' hovered' : ''}`);
+    group.setAttribute('class', `diff-link ${kind}${index === selected ? ' selected' : ''}${index === hovered ? ' hovered' : ''}${blockExcludedClass(index)}`);
     group.dataset.index = String(index);
 
     const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
@@ -503,12 +697,14 @@ function buildHunkDecorations(
   isOriginal: boolean,
   isSelected: boolean,
   palette?: { inserted: string; deleted: string; changed: string },
+  excluded = false,
 ): monaco.editor.IModelDeltaDecoration[] {
   const start = isOriginal ? change.originalStart : change.modifiedStart;
   const end = isOriginal ? change.originalEnd : change.modifiedEnd;
   const lineCount = model.getLineCount();
   const kind = diffChangeKind(change);
   const sel = isSelected ? ' selected' : '';
+  const ex = excluded ? ' excluded' : '';
   const overviewRuler = !isOriginal && palette
     ? { color: palette[kind], position: monaco.editor.OverviewRulerLane.Right }
     : undefined;
@@ -517,7 +713,7 @@ function buildHunkDecorations(
   if (start === end) {
     const line = Math.max(1, Math.min(lineCount, start + 1));
     const atEnd = start >= lineCount;
-    const cls = `diff-anchor ${kind}${atEnd ? ' at-end' : ''}${sel}`;
+    const cls = `diff-anchor ${kind}${atEnd ? ' at-end' : ''}${sel}${ex}`;
     return [{
       range: new monaco.Range(line, 1, line, 1),
       options: {
@@ -532,7 +728,7 @@ function buildHunkDecorations(
 
   const startLine = Math.max(1, Math.min(lineCount, start + 1));
   const endLine = Math.max(startLine, Math.min(lineCount, end));
-  const blockCls = `diff-block ${kind}${sel}`;
+  const blockCls = `diff-block ${kind}${sel}${ex}`;
   const result: monaco.editor.IModelDeltaDecoration[] = [{
     range: new monaco.Range(startLine, 1, endLine, 1),
     options: {
@@ -545,14 +741,14 @@ function buildHunkDecorations(
   }];
 
   if (startLine === endLine) {
-    const edgeCls = `diff-edge-both ${kind}${sel}`;
+    const edgeCls = `diff-edge-both ${kind}${sel}${ex}`;
     result.push({
       range: new monaco.Range(startLine, 1, startLine, 1),
       options: { isWholeLine: true, className: edgeCls, marginClassName: edgeCls, stickiness },
     });
   } else {
-    const topCls = `diff-edge-top ${kind}${sel}`;
-    const botCls = `diff-edge-bottom ${kind}${sel}`;
+    const topCls = `diff-edge-top ${kind}${sel}${ex}`;
+    const botCls = `diff-edge-bottom ${kind}${sel}${ex}`;
     result.push(
       {
         range: new monaco.Range(startLine, 1, startLine, 1),
@@ -576,10 +772,12 @@ function decorate(): void {
     const model = isOriginal ? leftModel! : rightModel!;
     const lineCount = model.getLineCount();
     const list: monaco.editor.IModelDeltaDecoration[] = [];
-    for (const change of changes) {
-      list.push(...buildHunkDecorations(change, model, isOriginal, false, palette));
+    for (let index = 0; index < changes.length; index++) {
+      list.push(...buildHunkDecorations(changes[index], model, isOriginal, false, palette, isBlockExcluded(index)));
     }
     for (const item of inlineChanges) {
+      // 整块被排除提交时，不再保留词级高亮，视觉上与「不提交」一致
+      if (isBlockExcluded(item.changeIndex)) continue;
       const spans = isOriginal ? item.original : item.modified;
       for (const span of spans) {
         const lineNumber = span.line + 1;
@@ -665,10 +863,57 @@ function updateStats(): void {
   statsEl.replaceChildren(...nodes);
 }
 
+function updateCommitSelectionButton(): void {
+  if (!commitSelectionBtn) return;
+  const enabled = Boolean(data?.canCommit);
+  commitSelectionBtn.hidden = !enabled || loading;
+  if (!enabled) return;
+  const total = changes.length;
+  if (loading || !commitSelections || !total) {
+    commitSelectionBtn.textContent = '提交所选';
+    commitSelectionBtn.title = '在差异中间的勾选框中选择要提交的代码块或代码行';
+    commitSelectionBtn.disabled = true;
+    return;
+  }
+  const summary = summarizeCommitSelection(changes, commitSelections);
+  if (summary.blocks === 0) {
+    commitSelectionBtn.textContent = `提交所选 (0/${total})`;
+    commitSelectionBtn.title = '在差异中间勾选要提交的代码块或代码行';
+    commitSelectionBtn.disabled = true;
+    return;
+  }
+  commitSelectionBtn.textContent = `提交所选 (${summary.blocks}/${total})`;
+  const detail = summary.lines > 0
+    ? `已选 ${summary.blocks} 个变更块，其中按行选中 ${summary.lines} 行`
+    : `已选 ${summary.blocks} 个变更块`;
+  commitSelectionBtn.title = `${detail}；只提交中间打勾的代码块 / 代码行，未勾选的更改保留在本地`;
+  commitSelectionBtn.disabled = false;
+}
+
+/** 提交中间 gutter 中勾选的代码块 / 代码行；未勾选的本地修改保持原样。 */
+function commitSelection(): void {
+  if (!data || loading || !data.canCommit || !commitSelectionBtn || !commitSelections) return;
+  if (!changes.length) {
+    showNotice('当前文件没有可提交的更改。');
+    return;
+  }
+  const { text, summary } = buildCommitText(data.original, data.modified, changes, commitSelections);
+  if (summary.blocks === 0 || summary.scope === 'none') {
+    showNotice('请先在差异中间勾选要提交的代码块或代码行。');
+    return;
+  }
+  if (text === data.original) {
+    showNotice('所勾选的内容不包含可提交的更改。');
+    return;
+  }
+  vscode.postMessage({ type: 'commitSelection', id: requestId, text, scope: summary.scope });
+}
+
 function updateCounter(): void {
   element('counter').textContent = data
     ? `${data.index + 1}/${data.total} 文件 · ${changes.length ? Math.max(0, selected + 1) : 0}/${changes.length} 更改`
     : '';
+  updateCommitSelectionButton();
 }
 
 function reveal(index: number): void {
@@ -713,7 +958,10 @@ async function calculate(edge?: 'first' | 'last'): Promise<void> {
   const generation = ++computation;
   if (diffWorker) { diffWorker.terminate(); activeWorkers.delete(diffWorker); diffWorker = undefined; }
   loading = true;
+  commitSelections = undefined;
   element('loading').hidden = false;
+  updateCommitSelectionButton();
+  scheduleDraw();
   try {
     const worker = await localWorker('diff');
     if (generation !== computation) { worker.terminate(); activeWorkers.delete(worker); return; }
@@ -729,6 +977,8 @@ async function calculate(edge?: 'first' | 'last'): Promise<void> {
       if (event.data.error) { showNotice(event.data.error); return; }
       changes = event.data.changes;
       inlineChanges = event.data.inline ?? [];
+      // 与 IDEA 一致：每次打开或重新计算后默认勾选所有变更
+      commitSelections = current.canCommit ? createCommitSelection(changes) : undefined;
       decorate();
       drawLeftRuler();
       updateStats();
@@ -920,6 +1170,7 @@ function openSource(): void {
 
 element('native').onclick = () => { vscode.postMessage({ type: 'native', id: requestId }); };
 element('source').onclick = openSource;
+if (commitSelectionBtn) commitSelectionBtn.onclick = () => commitSelection();
 document.addEventListener('keydown', event => {
   if (event.key === 'F7' || (event.key === 'F5' && event.altKey)) {
     event.preventDefault();
@@ -954,9 +1205,16 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       inlineChanges = [];
       selected = -1;
       hovered = -1;
+      commitSelections = undefined;
+      document.body.classList.remove('can-commit');
+      syncCommitAccessibility();
       element('counter').textContent = '';
       element('diff-stats').replaceChildren();
       element('notice').hidden = true;
+      if (commitSelectionBtn) {
+        commitSelectionBtn.hidden = true;
+        commitSelectionBtn.disabled = true;
+      }
       drawLeftRuler();
       scheduleDraw();
       setFileName(message.filePath);
@@ -971,6 +1229,10 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       inlineChanges = [];
       selected = -1;
       hovered = -1;
+      commitSelections = undefined;
+      document.body.classList.toggle('can-commit', Boolean(message.canCommit));
+      syncCommitAccessibility();
+      updateCommitSelectionButton();
       syncing = true;
       if (isSame && leftModel && rightModel) {
         if (leftModel.getValue() !== message.original) leftModel.setValue(message.original);
@@ -1017,6 +1279,16 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       break;
     case 'notice':
       showNotice(message.message);
+      updateCommitSelectionButton();
+      break;
+    case 'committed':
+      if (data) data.canCommit = false;
+      commitSelections = undefined;
+      document.body.classList.remove('can-commit');
+      syncCommitAccessibility();
+      if (!loading) decorate();
+      updateCounter();
+      layout();
       break;
     case 'theme':
       themeRules = message.rules;

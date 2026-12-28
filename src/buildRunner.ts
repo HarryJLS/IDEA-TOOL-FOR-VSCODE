@@ -86,6 +86,7 @@ export class BuildRunner implements vscode.Disposable {
   }
 
   private async resolveProjectToolchain(project: BuildProject): Promise<string | undefined> {
+    if (project.kind === "dotnet") return undefined;
     const runKind = buildKindToRunKind(project.kind);
     const current = this.store.current();
     const projectDir = path.resolve(project.dir);
@@ -232,7 +233,9 @@ export class BuildRunner implements vscode.Disposable {
               ? "Cargo"
               : project.kind === "npm"
                 ? (project.packageManager || "npm")
-                : "Python";
+                : project.kind === "dotnet"
+                  ? ".NET"
+                  : "Python";
     const task = new vscode.Task(
       { type: "starttool-build", projectId: project.id, label },
       folder,

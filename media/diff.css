@@ -1,6 +1,8 @@
 :root {
   color-scheme: light dark;
   --gutter-width: 38px;
+  /* 仅在 Commit 对比页启用中间勾选列：左侧块勾选 + 右侧行勾选 */
+  --select-width: 0px;
   --bridge-width: 24px;
   --ruler-width: 10px;
 
@@ -40,8 +42,16 @@
   --diff-gutter-active-fg: color-mix(in srgb, var(--vscode-editorLineNumber-activeForeground, var(--vscode-editor-foreground)) 92%, transparent);
   --diff-stat-add: #5cb87c;
   --diff-stat-del: #8f9cad;
-  --diff-thumb-bg: var(--vscode-scrollbarSlider-background, rgba(130, 140, 156, 0.26));
-  --diff-thumb-hover: var(--vscode-scrollbarSlider-hoverBackground, rgba(130, 140, 156, 0.48));
+  --diff-thumb-bg: color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 24%, transparent);
+  --diff-thumb-hover: color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 40%, transparent);
+  --diff-thumb-active: color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 55%, transparent);
+  /* 未勾选提交的变更块：中性淡化，仍保留位置指示 */
+  --diff-excluded-bg: color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 5%, transparent);
+  --diff-excluded-border: color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 13%, transparent);
+}
+
+body.can-commit {
+  --select-width: 16px;
 }
 
 body.vscode-light {
@@ -156,6 +166,17 @@ button[aria-pressed="true"] {
   background: var(--vscode-toolbar-activeBackground, var(--diff-active-bg));
   opacity: 1;
 }
+.commit-button {
+  color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-foreground));
+  font-weight: 500;
+}
+.commit-button:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+.commit-button:disabled:hover {
+  background: transparent;
+}
 .separator {
   height: 12px;
   border-left: 1px solid var(--diff-divider);
@@ -213,7 +234,7 @@ button[aria-pressed="true"] {
 .diff-headings {
   display: grid;
   padding-left: var(--ruler-width);
-  grid-template-columns: minmax(0, 1fr) var(--gutter-width) var(--bridge-width) var(--gutter-width) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) calc(var(--gutter-width) + var(--select-width)) var(--bridge-width) calc(var(--gutter-width) + var(--select-width)) minmax(0, 1fr);
   height: 24px;
   flex-shrink: 0;
   border-bottom: 1px solid var(--diff-divider-subtle);
@@ -237,7 +258,7 @@ button[aria-pressed="true"] {
 }
 #right-title {
   grid-column: 4 / 6;
-  padding: 0 12px 0 calc(var(--gutter-width) + 14px);
+  padding: 0 12px 0 calc(var(--gutter-width) + var(--select-width) + 14px);
 }
 
 .rev-icon {
@@ -264,7 +285,7 @@ button[aria-pressed="true"] {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: var(--ruler-width) minmax(0, 1fr) var(--gutter-width) var(--bridge-width) var(--gutter-width) minmax(0, 1fr);
+  grid-template-columns: var(--ruler-width) minmax(0, 1fr) calc(var(--gutter-width) + var(--select-width)) var(--bridge-width) calc(var(--gutter-width) + var(--select-width)) minmax(0, 1fr);
   background: var(--vscode-editor-background);
 }
 
@@ -360,6 +381,11 @@ button[aria-pressed="true"] {
   background: var(--diff-change-bg-selected);
   box-shadow: inset 0 1px 0 0 var(--diff-change-border-selected), inset 0 -1px 0 0 var(--diff-change-border-selected);
 }
+/* 未勾选提交的整块变更：保留位置但淡化差异色 */
+.gutter-hunk.excluded {
+  background: var(--diff-excluded-bg);
+  box-shadow: inset 0 1px 0 0 var(--diff-excluded-border), inset 0 -1px 0 0 var(--diff-excluded-border);
+}
 
 .gutter-anchor {
   position: absolute;
@@ -376,6 +402,7 @@ button[aria-pressed="true"] {
 .gutter-anchor.hovered.deleted { background: var(--diff-delete-border-selected); }
 .gutter-anchor.selected.changed,
 .gutter-anchor.hovered.changed { background: var(--diff-change-border-selected); }
+.gutter-anchor.excluded { background: var(--diff-excluded-border); }
 
 .gutter-line {
   position: absolute;
@@ -389,9 +416,83 @@ button[aria-pressed="true"] {
   will-change: transform;
 }
 .left-gutter .gutter-line { padding-right: 7px; }
-.right-gutter .gutter-line { padding-right: 10px; }
+.right-gutter .gutter-line { padding-right: calc(var(--select-width) + 10px); }
 .gutter-line.active {
   color: var(--diff-gutter-active-fg);
+}
+
+/* 中间行号槽的提交勾选层：左侧整块勾选、右侧逐行勾选（参考 IDEA 部分提交交互） */
+.gutter-selects {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+}
+.gutter-selects .commit-check {
+  pointer-events: auto;
+}
+.commit-check {
+  position: absolute;
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 44%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--vscode-editor-background, #1e1e1e) 72%, transparent);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.82;
+  transform: translateY(-50%);
+  transition: background-color 100ms ease, border-color 100ms ease, opacity 100ms ease;
+}
+.gutter-block-selects .commit-check { left: 1px; }
+.gutter-line-selects .commit-check { right: 1px; }
+.commit-check:hover {
+  opacity: 1;
+  border-color: var(--vscode-focusBorder, color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 72%, transparent));
+}
+.commit-check.checked {
+  opacity: 1;
+  border-color: var(--vscode-button-background, #007acc);
+  background: var(--vscode-button-background, #007acc);
+}
+.commit-check.checked::after {
+  content: '';
+  width: 7px;
+  height: 4px;
+  border-left: 1.5px solid var(--vscode-button-foreground, #ffffff);
+  border-bottom: 1.5px solid var(--vscode-button-foreground, #ffffff);
+  transform: translateY(-1px) rotate(-45deg);
+}
+.commit-check.partial {
+  opacity: 1;
+  border-color: var(--vscode-button-background, #007acc);
+  background: color-mix(in srgb, var(--vscode-button-background, #007acc) 18%, transparent);
+}
+.commit-check.partial::after {
+  content: '';
+  width: 7px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: var(--vscode-editor-foreground, #cccccc);
+}
+.commit-check.unchecked {
+  opacity: 0.58;
+}
+/* 行级勾选框默认略淡，悬停行号槽或直接指向时清晰显现 */
+.gutter-line-selects .commit-check { opacity: 0.5; }
+.gutter-line-selects .commit-check.checked { opacity: 0.68; }
+.right-gutter:hover .gutter-line-selects .commit-check { opacity: 0.95; }
+.right-gutter:hover .gutter-line-selects .commit-check.checked { opacity: 1; }
+.commit-check:hover,
+.right-gutter:hover .gutter-line-selects .commit-check:hover { opacity: 1; }
+body.vscode-high-contrast .commit-check,
+body.vscode-high-contrast-light .commit-check {
+  border-color: var(--vscode-contrastBorder, var(--vscode-editor-foreground));
 }
 
 /* 中央开放式贝塞尔连线通道：无竖向边墙，曲线自左行号平滑延展至右行号 */
@@ -444,6 +545,8 @@ button[aria-pressed="true"] {
 #connections .diff-link:hover.changed .diff-curve,
 #connections .diff-link.hovered.changed .diff-curve,
 #connections .diff-link.selected.changed .diff-curve { stroke: var(--diff-change-border-selected); }
+#connections .diff-link.excluded .diff-ribbon { fill: var(--diff-excluded-bg); }
+#connections .diff-link.excluded .diff-curve { stroke: var(--diff-excluded-border); }
 
 /* Monaco 编辑区（同时覆盖代码区 view-overlays 与左边距 margin-view-overlays，彻底消除接缝断点） */
 .monaco-editor .diff-block.inserted { background: var(--diff-insert-bg); }
@@ -491,6 +594,16 @@ button[aria-pressed="true"] {
 .monaco-editor .diff-anchor.at-end.selected.deleted { box-shadow: inset 0 -1px 0 0 var(--diff-delete-border-selected); }
 .monaco-editor .diff-anchor.at-end.selected.changed { box-shadow: inset 0 -1px 0 0 var(--diff-change-border-selected); }
 
+/* 未勾选提交的整块变更：编辑器内同步淡化，避免误以为还会被提交 */
+.monaco-editor .diff-block.excluded { background: var(--diff-excluded-bg); }
+.monaco-editor .diff-edge-top.excluded { box-shadow: inset 0 1px 0 0 var(--diff-excluded-border); }
+.monaco-editor .diff-edge-bottom.excluded { box-shadow: inset 0 -1px 0 0 var(--diff-excluded-border); }
+.monaco-editor .diff-edge-both.excluded {
+  box-shadow: inset 0 1px 0 0 var(--diff-excluded-border), inset 0 -1px 0 0 var(--diff-excluded-border);
+}
+.monaco-editor .diff-anchor.excluded { box-shadow: inset 0 1px 0 0 var(--diff-excluded-border); }
+.monaco-editor .diff-anchor.at-end.excluded { box-shadow: inset 0 -1px 0 0 var(--diff-excluded-border); }
+
 /* 行内词级精细变更高亮 */
 .monaco-editor .diff-inline.changed {
   background: var(--diff-change-inline);
@@ -500,6 +613,19 @@ button[aria-pressed="true"] {
 #original .decorationsOverviewRuler { display: none !important; }
 #modified .decorationsOverviewRuler { opacity: 0.92; }
 .monaco-editor .scrollbar .slider { border-radius: 4px; }
+/* 滚动条滑块统一跟随主题前景色推导的中性色，覆盖主题自带的高饱和滑块色 */
+.monaco-editor .scrollbar.vertical > .slider,
+.monaco-editor .scrollbar.horizontal > .slider {
+  background: var(--diff-thumb-bg) !important;
+}
+.monaco-editor .scrollbar.vertical > .slider:hover,
+.monaco-editor .scrollbar.horizontal > .slider:hover {
+  background: var(--diff-thumb-hover) !important;
+}
+.monaco-editor .scrollbar.vertical > .slider.active,
+.monaco-editor .scrollbar.horizontal > .slider.active {
+  background: var(--diff-thumb-active) !important;
+}
 
 .notice {
   position: absolute;

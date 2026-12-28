@@ -36,7 +36,11 @@ export function activateGitJetLog(context: vscode.ExtensionContext): void {
   context.subscriptions.push(diffNavigator);
   GitLogPanel.bindNavigator(diffNavigator);
   GitLogPanel.bindContentProvider(contentProvider);
-  const ideaDiff = new IdeaDiffPanel(context.extensionUri, diffNavigator, output, contentProvider);
+  let refreshCommitView: ((repoRoot: string) => void) | undefined;
+  const ideaDiff = new IdeaDiffPanel(context.extensionUri, diffNavigator, output, contentProvider, (repoRoot) => {
+    refreshCommitView?.(repoRoot);
+    GitLogPanel.refreshIfOpen(repoRoot);
+  });
   GitLogPanel.bindIdeaDiff(ideaDiff);
   context.subscriptions.push(ideaDiff);
 
@@ -104,8 +108,10 @@ export function activateGitJetLog(context: vscode.ExtensionContext): void {
     undefined,
     diffNavigator,
     ideaDiff,
+    context.workspaceState,
   );
   GitLogPanel.bindCommitViewRefresh((repoRoot) => commitView.refreshIfVisible(repoRoot));
+  refreshCommitView = (repoRoot) => commitView.refreshIfVisible(repoRoot);
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(GitCommitViewProvider.viewId, commitView, {
       webviewOptions: { retainContextWhenHidden: false },
