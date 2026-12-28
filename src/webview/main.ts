@@ -12,7 +12,7 @@ import type {
 } from '../types';
 import { isFilterScope, normalizeFilter, sameFilter } from '../git/logFilter';
 import { clamp, copyText, esc, escAttr, highlight, must } from './domUtils';
-import { fileIcon, folderIconPair } from './icons';
+import { branchIcon, fileIcon, folderIconPair } from './icons';
 import { createRefIndex, refPresentationFromIndex, type RefIndex } from './refPresentation';
 
 declare function acquireVsCodeApi(): {
@@ -335,20 +335,24 @@ function renderBranches(): void {
     else remoteGroups.set(remoteName, [ref]);
   }
 
+  const groupSummary = (label: string, count: number, kind: string): string => {
+    const icons = folderIconPair(kind);
+    return `<summary><span class="twist" aria-hidden="true"></span><span class="group-icon"><span class="ico-closed">${icons.closed}</span><span class="ico-open">${icons.open}</span></span><span class="group-label">${esc(label)}</span><span class="group-count">${count}</span></summary>`;
+  };
   let html = '';
 
   if (current) {
-    html += `<details class="group" open><summary>HEAD (Current Branch)</summary>${branchRow(current)}</details>`;
+    html += `<details class="group" open>${groupSummary('HEAD · 当前分支', 1, 'src')}${branchRow(current)}</details>`;
   }
 
   if (locals.length > 0) {
-    html += `<details class="group" open><summary>Local</summary>${locals.map(branchRow).join('')}</details>`;
+    html += `<details class="group" open>${groupSummary('Local', locals.length, 'src')}${locals.map(branchRow).join('')}</details>`;
   }
 
   if (remoteGroups.size > 0) {
-    html += `<details class="group" open><summary>Remote</summary>`;
+    html += `<details class="group" open>${groupSummary('Remote', remotes.length, 'api')}`;
     for (const [name, list] of remoteGroups) {
-      html += `<details class="group sub" open><summary>${esc(name)}</summary>${list.map(branchRow).join('')}</details>`;
+      html += `<details class="group sub" open>${groupSummary(name, list.length, 'api')}${list.map(branchRow).join('')}</details>`;
     }
     html += `</details>`;
   }
@@ -357,7 +361,7 @@ function renderBranches(): void {
 }
 
 function branchRow(ref: BranchRef): string {
-  const icon = ref.isCurrent ? '◉' : ref.isRemote ? '○' : '●';
+  const icon = branchIcon(ref.isCurrent);
   const cls = ['branch-row', ref.isRemote ? 'remote' : 'local', ref.isCurrent ? 'current' : '', ref.name === currentRef ? 'active' : '']
     .filter(Boolean)
     .join(' ');
@@ -732,7 +736,7 @@ function renderNodeWithCount(node: FileNode): { html: string; count: number } {
       <summary class="ft-row">
         <span class="twist"></span>
         <span class="ft-icon"><span class="ico-closed">${icons.closed}</span><span class="ico-open">${icons.open}</span></span>
-        <span class="fname">${esc(node.name)}</span>
+        <span class="fname" title="${escAttr(node.path)}">${esc(node.name)}</span>
         <span class="muted">${count} 个文件</span>
       </summary>
       <div class="ft-children">${childrenHtml}</div>
@@ -746,7 +750,7 @@ function renderNodeWithCount(node: FileNode): { html: string; count: number } {
     html: `<div class="ft-file s-${node.status ?? ''}" data-path="${escAttr(node.path)}" data-old="${escAttr(node.oldPath ?? '')}" title="${escAttr(node.path)}">
     <span class="status">${node.status ?? '·'}</span>
     <span class="ft-icon">${fileIcon(node.name)}</span>
-    <span class="fname">${esc(node.name)}</span>
+    <span class="fname" title="${escAttr(node.path)}">${esc(node.name)}</span>
   </div>`,
   };
 }

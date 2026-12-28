@@ -28,7 +28,7 @@ window.acquireVsCodeApi = () => ({
   postMessage(message) {
     window.fixtureMessages.push(message);
     if (message.type === 'ready') setTimeout(() => {
-      host({ type: 'init', repoName: 'example-repo', currentRef: 'main', branches: [] });
+      host({ type: 'init', repoName: 'example-repo', currentRef: 'main', branches: [{ name: 'main', isCurrent: true, isRemote: false, ahead: 2, behind: 0 }, { name: 'feature/refined-git-log', isCurrent: false, isRemote: false, ahead: 0, behind: 0 }, { name: 'origin/main', isCurrent: false, isRemote: true, ahead: 0, behind: 0 }] });
       host({ type: 'commits', ref: 'main', rows: fixture.commits, hasMore: false, reset: true, filter: null });
     }, 0);
     if (message.type === 'selectCommit') setTimeout(() => host({ type: 'files', hash: message.hash, files: fixture.files, fileCount: 63 }), 60);

@@ -785,25 +785,27 @@ const DIR_COLORS: Record<string, string> = {
   '.idea': '#4f9cf0',
 };
 
-/** 折叠态文件夹：经典形状，下半部加一层高光 */
+/** 统一细描边、半透明底色与前盖的双色文件夹，不依赖重复 SVG id。 */
 function folderClosedSvg(color: string): string {
-  return (
-    `${SVG_OPEN}>` +
-    `<path d="M1.6 4.2c0-.72.58-1.3 1.3-1.3h3.1c.35 0 .68.14.93.38l1.17 1.17h4.4c.72 0 1.3.58 1.3 1.3v6.05c0 .72-.58 1.3-1.3 1.3H2.9c-.72 0-1.3-.58-1.3-1.3z" fill="${color}"/>` +
-    '<path d="M1.6 6.7h12.8v4.95c0 .72-.58 1.3-1.3 1.3H2.9c-.72 0-1.3-.58-1.3-1.3z" fill="#fff" opacity=".18"/>' +
-    '</svg>'
-  );
+  return `${SVG_OPEN} fill="none" aria-hidden="true">` +
+    `<path d="M1.5 5V3.8a1 1 0 0 1 1-1h3.1l1.5 1.5h6.4a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V5Z" fill="${color}" fill-opacity=".18" stroke="${color}" stroke-width="1.1" stroke-linejoin="round"/>` +
+    `<path d="M1.8 6h12.4v6a.7.7 0 0 1-.7.7h-11a.7.7 0 0 1-.7-.7Z" fill="${color}" fill-opacity=".38"/>` +
+    `<path d="M2.5 6h11" stroke="${color}" stroke-opacity=".7" stroke-linecap="round"/>` + '</svg>';
 }
 
-/** 展开态文件夹：后板压暗 + 向前倾斜的亮色前盖，与 IDEA 的打开文件夹观感一致 */
 function folderOpenSvg(color: string): string {
-  return (
-    `${SVG_OPEN}>` +
-    `<path d="M1.6 3.9c0-.7.57-1.27 1.27-1.27h3.05c.34 0 .67.14.91.38l1.15 1.15h4.35c.7 0 1.27.57 1.27 1.27v1.5H1.6z" fill="${color}" opacity=".5"/>` +
-    `<path d="M2.95 6.15h11.75c.55 0 .95.53.8 1.06l-1.12 4.3a1 1 0 0 1-.96.74H1.9c-.55 0-.95-.53-.8-1.06l1.12-4.3a1 1 0 0 1 .96-.74z" fill="${color}"/>` +
-    '<path d="M2.95 6.15h11.75c.55 0 .95.53.8 1.06l-.28 1.08H2.5l.28-1.08a1 1 0 0 1 .96-.74z" fill="#fff" opacity=".22"/>' +
-    '</svg>'
-  );
+  return `${SVG_OPEN} fill="none" aria-hidden="true">` +
+    `<path d="M1.5 11.8v-8a1 1 0 0 1 1-1h3.1l1.5 1.5h6.1a1 1 0 0 1 1 1v1.2" fill="${color}" fill-opacity=".18" stroke="${color}" stroke-width="1.1" stroke-linejoin="round"/>` +
+    `<path d="M3.6 6.5h10.6a.7.7 0 0 1 .7.9l-1.4 4.9a1 1 0 0 1-1 .7h-10a.9.9 0 0 1-.9-1.2l1.1-4.5a1 1 0 0 1 .9-.8Z" fill="${color}" fill-opacity=".42" stroke="${color}" stroke-width="1.1" stroke-linejoin="round"/>` + '</svg>';
+}
+
+/** 分支节点使用同一套 16px 线性图标，颜色由主题语义变量提供。 */
+export function branchIcon(current = false): string {
+  return `${SVG_OPEN} fill="none" aria-hidden="true">` +
+    '<path d="M4 5v6M11.5 5.5v1A3.5 3.5 0 0 1 8 10H4" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>' +
+    '<circle cx="4" cy="3.5" r="1.6" stroke="currentColor" stroke-width="1.25"/>' +
+    '<circle cx="4" cy="12.5" r="1.6" stroke="currentColor" stroke-width="1.25"/>' +
+    `<circle cx="11.5" cy="4" r="1.6" stroke="currentColor" stroke-width="1.25"${current ? ' fill="currentColor"' : ''}/>` + '</svg>';
 }
 
 /** 按颜色缓存文件夹图标对，避免大文件树渲染时重复拼接相同 SVG 字符串 */
