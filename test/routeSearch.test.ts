@@ -226,18 +226,76 @@ test("fully qualified JVM imports resolve the intended constant and parent class
   assert.deepEqual(routes.map((route) => route.path), ["/two/child", "/two/static", "/two/users"]);
 });
 
-test("ambiguous constants and dynamic path expressions cannot fabricate partial routes", () => {
+test("ambiguous constants keep a placeholder while dynamic expressions stay dropped", () => {
   const routes = index({
     "one/Paths.java": 'class Paths { static final String API="/one"; }',
     "two/Paths.java": 'class Paths { static final String API="/two"; }',
     "controller/Controller.java": '@RequestMapping(Paths.API) class Controller { @GetMapping("/users") void get(){} }',
     "app.ts": "app.get(runtimePrefix(), handler); app.get(BASE + '/users', handler);",
   });
-  assert.equal(routes.length, 0);
+  // 无法判定的常量只保留 {常量名} 占位符，不会拼出错误的真实路径
+  assert.deepEqual(routes.map((route) => route.path), ["/{API}/users", "/{BASE}/users"]);
+  assert.ok(routes.every((route) => route.partial === true));
+  assert.deepEqual(routes.map((route) => route.unresolvedRefs), [["Paths.API"], ["BASE"]]);
+  // 函数调用等动态表达式无法用占位符表达，仍然整体丢弃
+  assert.ok(!routes.some((route) => route.path === "/"));
   assert.deepEqual(index({
     "paths.ts": "export const BASE = '/api';",
     "app.ts": "app.get(BASE + '/users', handler);",
   }).map((route) => route.path), ["/api/users"]);
+});
+
+test("nested class constants and chained constant values resolve across files", () => {
+  const routes = index({
+    "constants/Constants.java": `package com.demo;
+public class Constants {
+    public static final String BASE_PATH = "/api/v1/za-castle-archer-ms/";
+    public class ServiceMappingPath {
+        public static final String SALE_ACTIVITY_CONFIG_SERVICE = BASE_PATH + "saleActivityConfigService";
+    }
+}`,
+    "controller/SaleActivityController.java": `package com.demo.controller;
+import com.demo.Constants;
+public class SaleActivityController {
+    @RequestMapping(value = Constants.ServiceMappingPath.SALE_ACTIVITY_CONFIG_SERVICE + "/queryPlanCode", method = RequestMethod.POST)
+    public ResultBase queryPlanCode() { return null; }
+}`,
+  });
+  assert.deepEqual(routes.map((route) => `${route.method} ${route.path}`), [
+    "POST /api/v1/za-castle-archer-ms/saleActivityConfigService/queryPlanCode",
+  ]);
+  assert.equal(routes[0].partial, undefined);
+  assert.equal(routes[0].handler, "queryPlanCode");
+});
+
+test("constants outside the workspace keep a placeholder route that full URLs still match", () => {
+  const routes = index({
+    "SaleActivityController.java": `public class SaleActivityController {
+    @RequestMapping(value = Constants.ServiceMappingPath.SALE_ACTIVITY_CONFIG_SERVICE + "/queryPlanCode", method = RequestMethod.POST)
+    public ResultBase queryPlanCode() { return null; }
+}`,
+  });
+  assert.deepEqual(routes.map((route) => route.path), ["/{SALE_ACTIVITY_CONFIG_SERVICE}/queryPlanCode"]);
+  assert.equal(routes[0].partial, true);
+  assert.deepEqual(routes[0].unresolvedRefs, ["Constants.ServiceMappingPath.SALE_ACTIVITY_CONFIG_SERVICE"]);
+  // 完整 URL、常量名与处理函数名都能检索到这条占位路由
+  assert.equal(
+    matchRoutes(routes, "POST /api/v1/za-castle-archer-ms/saleActivityConfigService/queryPlanCode")[0]?.route,
+    routes[0],
+  );
+  assert.equal(matchRoutes(routes, "SALE_ACTIVITY_CONFIG_SERVICE")[0]?.route, routes[0]);
+  assert.equal(matchRoutes(routes, "queryPlanCode")[0]?.route, routes[0]);
+});
+
+test("resolved routes outrank placeholder routes sharing the same suffix", () => {
+  const routes = index({
+    "Constants.java": 'class Constants { static final String PREFIX = "/api/sale"; }',
+    "Resolved.java": '@RequestMapping(Constants.PREFIX) class Resolved { @GetMapping("/query") void q(){} }',
+    "External.java": '@RequestMapping(External.PREFIX) class External2 { @GetMapping("/query") void q(){} }',
+  });
+  const best = matchRoutes(routes, "/api/sale/query")[0].route;
+  assert.equal(best.file, "/project/Resolved.java");
+  assert.equal(best.partial, undefined);
 });
 
 test("HTTP clients and code samples inside literals are not service endpoints", () => {

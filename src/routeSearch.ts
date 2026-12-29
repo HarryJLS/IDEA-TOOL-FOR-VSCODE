@@ -52,6 +52,10 @@ export interface RouteEntry {
   /** Handler method or function name if available. */
   handler?: string;
   framework: RouteFramework;
+  /** True when part of the path is a `{常量名}` placeholder for an unresolved constant. */
+  partial?: boolean;
+  /** Constant references that could not be resolved (e.g. `Constants.ServiceMappingPath.X`). */
+  unresolvedRefs?: string[];
 }
 
 export interface RawRoute {
@@ -245,37 +249,130 @@ export function resolveStringExpression(
   return { value: out, resolved: allResolved };
 }
 
+/** 去掉限定名中点号两侧的空白，保证 `A . B` 与 `A.B` 等价。 */
+function normalizeConstantKey(key: string): string {
+  return key.trim().replace(/\s*\.\s*/g, ".");
+}
+
+/**
+ * 逐级更短的后缀：`a.b.c.d` -> `b.c.d` -> `c.d`（长的在前）。
+ * 至少保留「类名.常量名」两段，避免把 `External.PREFIX` 错配到别的类里的同名 `PREFIX`。
+ */
+export function dotSuffixes(key: string): string[] {
+  const suffixes: string[] = [];
+  for (let i = key.indexOf("."); i > 0; i = key.indexOf(".", i + 1)) {
+    const suffix = key.slice(i + 1);
+    if (suffix.includes(".")) suffixes.push(suffix);
+  }
+  return suffixes;
+}
+
 function lookupConstant(
   key: string,
   constants: ConstantLookup,
 ): string | undefined {
-  if (typeof constants === "function") {
-    const direct = constants(key);
-    if (direct !== undefined) return direct;
-    const lastDot = key.lastIndexOf(".");
-    if (lastDot > 0) {
-      const prevDot = key.lastIndexOf(".", lastDot - 1);
-      if (prevDot >= 0) {
-        return constants(key.slice(prevDot + 1));
-      }
-    }
-    return undefined;
-  }
-  if (Object.prototype.hasOwnProperty.call(constants, key)) {
-    return constants[key];
-  }
-  // Try short member lookup for e.g. com.acme.ApiConst.V1 -> ApiConst.V1
-  const lastDot = key.lastIndexOf(".");
-  if (lastDot > 0) {
-    const prevDot = key.lastIndexOf(".", lastDot - 1);
-    if (prevDot >= 0) {
-      const tail2 = key.slice(prevDot + 1);
-      if (Object.prototype.hasOwnProperty.call(constants, tail2)) {
-        return constants[tail2];
-      }
-    }
+  const normalized = normalizeConstantKey(key);
+  const get = (name: string): string | undefined =>
+    typeof constants === "function"
+      ? constants(name)
+      : Object.prototype.hasOwnProperty.call(constants, name)
+        ? constants[name]
+        : undefined;
+  const direct = get(normalized);
+  if (direct !== undefined) return direct;
+  // 常量常以嵌套类限定名引用（Constants.ServiceMappingPath.X），逐级回退到更短后缀
+  for (const suffix of dotSuffixes(normalized)) {
+    const value = get(suffix);
+    if (value !== undefined) return value;
   }
   return undefined;
+}
+
+/** 标识符链（常量引用），例如 `Constants.ServiceMappingPath.SALE_ACTIVITY_CONFIG_SERVICE`。 */
+const CONSTANT_REFERENCE_RE = /^[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*$/;
+
+export interface DetailedStringExpression {
+  /** 拼接结果；无法解析的常量引用保留为 `{常量名}` 占位符。 */
+  value: string;
+  /** 所有片段都解析成功时为 true。 */
+  resolved: boolean;
+  /** 无法解析的常量引用（按出现顺序去重）。 */
+  unresolvedTokens: string[];
+  /** 含有函数调用等无法用占位符表达的动态表达式，此时不应生成路由。 */
+  dynamic: boolean;
+}
+
+/**
+ * 与 resolveStringExpression 解析规则一致，但保留未解析常量引用的占位符：
+ * 常量定义在工作区之外（如 jar 依赖里的 Constants）时，仍能生成可检索、可复制的部分路由。
+ */
+export function resolveStringExpressionDetailed(
+  expr: string,
+  constants: ConstantLookup,
+): DetailedStringExpression {
+  const trimmed = expr.trim();
+  if (!trimmed) {
+    return { value: "", resolved: true, unresolvedTokens: [], dynamic: false };
+  }
+
+  const unresolvedTokens: string[] = [];
+  let allResolved = true;
+  let dynamic = false;
+
+  // 未解析的常量引用保留为 {常量名}：检索时按路径变量匹配，复制时提示需要替换的缺口
+  const renderReference = (raw: string): string => {
+    const token = normalizeConstantKey(raw);
+    if (token && !unresolvedTokens.includes(token)) unresolvedTokens.push(token);
+    allResolved = false;
+    return `{${token.slice(token.lastIndexOf(".") + 1)}}`;
+  };
+
+  const appendPart = (part: string, out: string[]): void => {
+    const p = part.trim();
+    if (!p) return;
+    const lit = unquoteStringLiteral(p);
+    if (lit !== undefined) {
+      out.push(lit);
+      return;
+    }
+    const constVal = lookupConstant(p, constants);
+    if (constVal !== undefined) {
+      out.push(constVal);
+      return;
+    }
+    if (CONSTANT_REFERENCE_RE.test(p)) {
+      out.push(renderReference(p));
+      return;
+    }
+    // 函数调用、三元表达式等动态片段无法用占位符表达，调用方应丢弃整条路由
+    dynamic = true;
+    allResolved = false;
+  };
+
+  const template = /^`([\s\S]*)`$/.exec(trimmed);
+  const fstring = /^[fF](["'])([\s\S]*)\1$/.exec(trimmed);
+  const interpolation = template
+    ? { body: template[1], re: /\$\{([^}]+)\}/g }
+    : fstring
+      ? { body: fstring[2], re: /\{([^}]+)\}/g }
+      : undefined;
+
+  if (interpolation) {
+    const out: string[] = [];
+    let last = 0;
+    let match: RegExpExecArray | null;
+    while ((match = interpolation.re.exec(interpolation.body)) !== null) {
+      out.push(interpolation.body.slice(last, match.index));
+      appendPart(match[1], out);
+      last = match.index + match[0].length;
+    }
+    out.push(interpolation.body.slice(last));
+    return { value: out.join(""), resolved: allResolved, unresolvedTokens, dynamic };
+  }
+
+  const out: string[] = [];
+  for (const rawPart of splitTopLevelPlus(trimmed)) appendPart(rawPart, out);
+  return { value: out.join(""), resolved: allResolved, unresolvedTokens, dynamic };
 }
 
 export function unquoteStringLiteral(token: string): string | undefined {
@@ -503,16 +600,24 @@ export function resolveWorkspaceRoutes(
     const resolved = new Map<string, string | undefined>();
     const aliases = analysis.constantAliases;
     const resolveBase = (key: string): string | undefined => {
-      if (Object.prototype.hasOwnProperty.call(globalConstants, key)) return globalConstants[key];
-      const candidates = ambiguousConstants.get(key);
-      if (!candidates) return undefined;
-      const best = closest(analysis.file, candidates);
-      if (!best.length) return undefined;
-      const val = best[0].value;
-      for (let i = 1; i < best.length; i++) {
-        if (best[i].value !== val) return undefined;
+      const normalized = normalizeConstantKey(key);
+      // 常量可能以嵌套类限定名引用（Constants.ServiceMappingPath.X），逐级回退到更短后缀
+      for (const candidate of [normalized, ...dotSuffixes(normalized)]) {
+        if (Object.prototype.hasOwnProperty.call(globalConstants, candidate)) {
+          return globalConstants[candidate];
+        }
+        const candidates = ambiguousConstants.get(candidate);
+        if (!candidates) continue;
+        const best = closest(analysis.file, candidates);
+        if (!best.length) continue;
+        const val = best[0].value;
+        for (let i = 1; i < best.length; i++) {
+          // 同名常量在最近目录内取值冲突：无法安全判定，放弃解析避免拼出错误路由
+          if (best[i].value !== val) return undefined;
+        }
+        return val;
       }
-      return val;
+      return undefined;
     };
     const lookup = (key: string): string | undefined => {
       if (resolved.has(key)) return resolved.get(key);
@@ -773,12 +878,27 @@ export function resolveWorkspaceRoutes(
     for (const raw of a.routes) {
       // Re-resolve cross-file constants if needed
       let basePath = raw.path;
+      let partial = false;
+      let unresolvedRefs: string[] | undefined;
       if (raw.unresolvedParts?.length) {
         const resolvedParts = raw.unresolvedParts.map(
-          (expr) => resolveStringExpression(expr, constants ??= getConstants(a)),
+          (expr) => resolveStringExpressionDetailed(expr, constants ??= getConstants(a)),
         );
-        if (resolvedParts.some((part) => !part.resolved)) continue;
+        // 函数调用等动态表达式无法用占位符表达：仍然丢弃，避免生成错误路由
+        if (resolvedParts.some((part) => part.dynamic)) continue;
         const joined = joinRoutePaths(...resolvedParts.map((part) => part.value));
+        if (resolvedParts.some((part) => !part.resolved)) {
+          // 常量在工作区外（如 jar 依赖）时保留占位符路由，保证检索与复制仍可用
+          const refs: string[] = [];
+          for (const part of resolvedParts) {
+            for (const token of part.unresolvedTokens) {
+              if (!refs.includes(token)) refs.push(token);
+            }
+          }
+          if (!joined || joined === "/") continue;
+          partial = true;
+          unresolvedRefs = refs;
+        }
         if (joined) basePath = joined;
       }
 
@@ -858,6 +978,7 @@ export function resolveWorkspaceRoutes(
           container: raw.container,
           handler: raw.handler,
           framework: raw.framework,
+          ...(partial ? { partial: true, unresolvedRefs } : {}),
         });
       }
     }
@@ -1113,9 +1234,13 @@ interface PreparedRoute {
 
 const preparedRouteCache = new WeakMap<RouteEntry, PreparedRoute>();
 
-function prepareSegment(raw: string): PreparedSegment {
+function prepareSegment(raw: string, constantPlaceholders?: Set<string>): PreparedSegment {
   const lower = raw.toLowerCase();
-  const kind = classifyRouteSegment(lower);
+  let kind = classifyRouteSegment(lower);
+  // 未解析常量占位符可能对应多级路径前缀（如 /api/v1/xxx/service），按通配段匹配整段 URL
+  if (constantPlaceholders?.size && kind === "param" && lower.startsWith("{") && lower.endsWith("}")) {
+    if (constantPlaceholders.has(lower.slice(1, -1))) kind = "wildcard";
+  }
   const optionalParam = kind === "param" && lower.endsWith("?");
   let inlineRe: RegExp | undefined;
   if (
@@ -1134,10 +1259,10 @@ function prepareSegment(raw: string): PreparedSegment {
   return { lower, kind, optionalParam, inlineRe };
 }
 
-function preparePath(rawPath: string): PreparedPath {
+function preparePath(rawPath: string, constantPlaceholders?: Set<string>): PreparedPath {
   const lower = rawPath.toLowerCase();
   const parts = lower.split("/").filter(Boolean);
-  const segments = parts.map(prepareSegment);
+  const segments = parts.map((part) => prepareSegment(part, constantPlaceholders));
   let hasDynamicLength = false;
   for (const seg of segments) {
     if (seg.kind === "wildcard" || seg.optionalParam) {
@@ -1151,8 +1276,13 @@ function preparePath(rawPath: string): PreparedPath {
 function getPreparedRoute(route: RouteEntry): PreparedRoute {
   let prepared = preparedRouteCache.get(route);
   if (prepared) return prepared;
-  const pathPrep = preparePath(route.path);
-  const fullPathPrep = route.fullPath === route.path ? pathPrep : preparePath(route.fullPath);
+  // 含未解析常量的路由：把 {常量名} 占位段当成通配段，便于用完整 URL 命中
+  const placeholders = route.unresolvedRefs?.length
+    ? new Set(route.unresolvedRefs.map((ref) => ref.slice(ref.lastIndexOf(".") + 1).toLowerCase()))
+    : undefined;
+  const pathPrep = preparePath(route.path, placeholders);
+  const fullPathPrep =
+    route.fullPath === route.path ? pathPrep : preparePath(route.fullPath, placeholders);
   prepared = {
     path: pathPrep,
     fullPath: fullPathPrep,
@@ -1358,6 +1488,12 @@ function matchFullSegments(
   return raw / Math.max(1, qLen);
 }
 
+/** 含未解析常量占位符的路由降权，保证完全解析的同名路由排在前面。 */
+const PARTIAL_SCORE_FACTOR = 0.8;
+function applyPartialPenalty(route: RouteEntry, score: number): number {
+  return route.partial ? Math.max(1, Math.round(score * PARTIAL_SCORE_FACTOR)) : score;
+}
+
 /**
  * Filter and rank routes against a user query.
  * Supports full URLs, concrete path parameter values, HTTP method prefixes,
@@ -1395,7 +1531,7 @@ export function matchRoutes(
     if (!parsed.query) {
       matches.push({
         route,
-        score: 100 + methodBonus,
+        score: applyPartialPenalty(route, 100) + methodBonus,
         matchedWithContextPath: false,
       });
       continue;
@@ -1465,7 +1601,7 @@ export function matchRoutes(
     if (bestScore > 0) {
       matches.push({
         route,
-        score: bestScore + methodBonus,
+        score: applyPartialPenalty(route, bestScore) + methodBonus,
         matchedWithContextPath,
       });
     }

@@ -50,6 +50,30 @@ export interface RouteIndexResult {
 
 export class RouteScanCancelled extends Error {}
 
+/**
+ * 常量可能定义在另一个 workspace root（例如 share 模块）中：
+ * 仅用全工作区常量表升级“仍含未解析常量占位符”的路由，完全解析的路由保持按 root 隔离。
+ */
+function upgradePartialRoutes(
+  routes: readonly RouteEntry[],
+  analyses: readonly FileRouteAnalysis[],
+): RouteEntry[] {
+  if (!routes.some((route) => route.partial)) return [...routes];
+  const identity = (route: RouteEntry) =>
+    `${route.file}|${route.line}|${route.method}|${route.handler ?? ""}`;
+  const resolved = new Map<string, RouteEntry[]>();
+  for (const route of resolveWorkspaceRoutes(analyses)) {
+    if (route.partial) continue;
+    const list = resolved.get(identity(route));
+    if (list) list.push(route);
+    else resolved.set(identity(route), [route]);
+  }
+  if (!resolved.size) return [...routes];
+  return routes.flatMap((route) =>
+    route.partial ? resolved.get(identity(route)) ?? [route] : [route],
+  );
+}
+
 /** No filesystem or VS Code dependencies; builds only when explicitly requested. */
 export class RouteIndex {
   private cache = new Map<string, { version: string; root: string; analysis: FileRouteAnalysis }>();
@@ -112,7 +136,11 @@ export class RouteIndex {
       if (analyses.length) this.rootRoutes.set(root, resolveWorkspaceRoutes(analyses));
       else this.rootRoutes.delete(root);
     }
-    const routes = [...this.rootRoutes.values()].flat();
+    checkCancelled();
+    const routes = upgradePartialRoutes(
+      [...this.rootRoutes.values()].flat(),
+      [...this.cache.values()].map((entry) => entry.analysis),
+    );
     return {
       routes,
       fileCount: this.cache.size,
@@ -181,10 +209,15 @@ export class RouteIndex {
       routes.push(...resolved);
     }
     checkCancelled();
+    const upgradedRoutes = upgradePartialRoutes(
+      routes,
+      [...nextCache.values()].map((entry) => entry.analysis),
+    );
+    checkCancelled();
     this.cache = nextCache;
     this.rootRoutes = nextRootRoutes;
     this.lastSkippedCount = skippedCount;
     this.lastLimited = unique.length > maxFiles;
-    return { routes, fileCount: nextCache.size, skippedCount, limited: this.lastLimited };
+    return { routes: upgradedRoutes, fileCount: nextCache.size, skippedCount, limited: this.lastLimited };
   }
 }

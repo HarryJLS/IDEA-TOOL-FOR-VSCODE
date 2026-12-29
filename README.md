@@ -54,9 +54,12 @@
   - 同一路径绑定多个方法（如 Rust `.route("/todos", get(..).post(..))`）自动合并展示；单行存在 3 个及以上不同路径时弹出列表选择。
   - 可通过 `starttool.routeCodeLens.copyFormat` 切换仅复制路径（`path`，默认，便于直接粘贴至 Apifox / Postman / 前端代码）或同时复制方法与路径（`methodAndPath`），也支持通过命令面板执行 **IDEA: 复制接口路由（Copy Route）**。
   - 非路由文件直接跳过，不触发全仓扫描；路由文件优先秒出单文件结果再异步补齐跨文件前缀。
+  - 支持常量拼接声明的路由，例如 `@RequestMapping(value = Constants.ServiceMappingPath.SALE_ACTIVITY_CONFIG_SERVICE + "/queryPlanCode", method = RequestMethod.POST)`：常量定义在工作区内（含嵌套类、互相引用的常量、跨 workspace root 的 share 模块）时自动解析为完整路径。
+  - 常量定义在工作区之外（如 jar 依赖）时不再丢弃该路由，而是以 `{常量名}` 占位展示（`$(warning)` 图标 + 悬浮提示未解析的常量），复制后需手动替换占位符。
 - **全局接口路由检索**：按 `⌥⌘⇧F`（Windows / Linux `Ctrl+Alt+Shift+F`），或执行 **IDEA: 检索接口路由（Search Routes）**，打开路由检索窗口。`⌘⇧F` / `Ctrl+Shift+F` 继续使用 VS Code 原来的字符串搜索。
 - 将分散声明的前缀与方法路径组合后搜索，例如 Spring 的 `@RequestMapping("/api/users")` + `@GetMapping("/{id}")` 可用 `/api/users/42` 找到；支持直接粘贴 `GET https://localhost:8080/api/users/42?name=test`，自动去除主机、查询参数与片段。
 - 支持请求方法、路由片段、控制器 / 处理函数名检索；显示完整路径、请求方法、框架和源文件位置，按回车跳到路由声明行，结果右侧按钮可复制请求方法与完整路由。
+- 含未解析常量的路由同样可检索：占位段按通配段匹配，粘贴完整 URL（含真实常量前缀）也能命中；这类结果带 `$(warning)` 图标并在标题统计「N 条含未解析常量」，排序上排在完全解析的同名路由之后。
 - 首次打开时建立索引，后续复用未变化文件的解析结果；搜索窗口打开期间响应源码变更，包含未保存修改。支持多根工作区，沿用 `files.exclude` 与 `search.exclude` 中启用的排除模式，默认忽略依赖与构建目录；关闭窗口后停止监听。
 - 使用轻量静态解析，无需启动服务或安装语言服务。运行时生成的路由、复杂表达式与自定义框架注册方式可能无法识别；配置类中的前缀以源码默认值为准，不读取运行时环境变量。单文件大小上限为 1 MiB，达到文件 / 结果上限时会在窗口标题提示。
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.22
+
+### 修正
+
+- **修复常量拼接声明的接口路由（如 `@RequestMapping(value = Constants.ServiceMappingPath.SALE_ACTIVITY_CONFIG_SERVICE + "/queryPlanCode", method = RequestMethod.POST)`）在「快捷复制接口路由」CodeLens 与「全局检索」中完全识别不到的问题**：
+  - 常量解析支持**嵌套类限定名**（`Constants.ServiceMappingPath.X`）、常量之间互相引用（含后置声明的多轮解析）以及按包名 / 类名逐级回退查找
+  - 常量定义在**另一个 workspace root**（如 share 模块）时，仅对仍含占位符的路由做跨 root 升级，完全解析的路由保持按 root 隔离
+  - 常量定义在**工作区之外**（如 jar 依赖）时不再整条丢弃路由：保留 `{常量名}` 占位路径并标记 `partial` / `unresolvedRefs`，CodeLens 与检索结果以 `$(warning)` 图标和提示说明未解析常量，占位段按通配段匹配，粘贴完整 URL 也能命中
+  - 函数调用、三元表达式等无法用占位符表达的动态路径仍保持丢弃，避免生成错误路由
+
 ## 1.0.21
 
 ### 优化

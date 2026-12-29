@@ -131,6 +131,21 @@ test('route search uses unsaved documents, copies the composed route and navigat
   assert.equal(picker.disposed, true);
 });
 
+test('route search flags routes whose constants cannot be resolved in the workspace', async () => {
+  const env = setup();
+  env.files.set('/project/SaleController.java', `public class SaleController {
+  @RequestMapping(value = Constants.ServiceMappingPath.SALE + "/queryPlanCode", method = RequestMethod.POST)
+  public void queryPlanCode() {}
+}`);
+  await env.commands.get('starttool.searchRoutes')('queryPlanCode');
+  const picker = env.picker();
+  assert.equal(picker.items[0].label, '$(warning) POST /{SALE}/queryPlanCode');
+  assert.match(picker.items[0].description, /常量未解析/);
+  assert.match(picker.items[0].detail, /未解析常量: Constants\.ServiceMappingPath\.SALE/);
+  assert.match(picker.title, /含未解析常量/);
+  picker.hide();
+});
+
 test('route search shows empty matches and never navigates from a placeholder', async () => {
   const env = setup();
   await env.commands.get('starttool.searchRoutes')('nonexistent');

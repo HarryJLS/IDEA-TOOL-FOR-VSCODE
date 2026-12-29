@@ -436,18 +436,39 @@ function parseJvmRoutes(
   // Quick class name lookup for qualifying constants
   const firstClassMatch = /\b(?:class|interface|object)\s+([A-Za-z_]\w*)/.exec(clean);
   const primaryClass = firstClassMatch?.[1];
+  // 常量可能声明在嵌套类中（Constants.ServiceMappingPath.X），需要按外层类链生成限定名
+  const classSpans = collectJvmClassSpans(clean);
+  const qualifyConstantKeys = (offset: number, name: string): string[] => {
+    const chain = classSpans
+      .filter((span) => span.start < offset && offset < span.end)
+      .map((span) => span.name);
+    const owners = chain.length ? chain : primaryClass ? [primaryClass] : [];
+    const keys = new Set<string>([name]);
+    for (let i = owners.length - 1; i >= 0; i--) {
+      const qualified = [...owners.slice(i), name].join(".");
+      keys.add(qualified);
+      if (packageName) keys.add(`${packageName}.${qualified}`);
+    }
+    return [...keys];
+  };
 
+  const pendingConstants: Array<{ name: string; expr: string; offset: number }> = [];
   let cm: RegExpExecArray | null;
   while ((cm = constRe.exec(clean)) !== null) {
-    const name = cm[1];
-    const resolved = resolveStringExpression(cm[2].trim(), constants);
-    if (resolved.resolved && resolved.value) {
-      constants[name] = resolved.value;
-      if (primaryClass) {
-        constants[`${primaryClass}.${name}`] = resolved.value;
-        if (packageName) constants[`${packageName}.${primaryClass}.${name}`] = resolved.value;
-      }
+    pendingConstants.push({ name: cm[1], expr: cm[2].trim(), offset: cm.index });
+  }
+  // 常量之间可能互相引用（含后置声明），多轮解析直到不再新增
+  for (let pass = 0; pass < 3; pass++) {
+    let progressed = false;
+    for (const decl of pendingConstants) {
+      const resolved = resolveStringExpression(decl.expr, constants);
+      if (!resolved.resolved || !resolved.value) continue;
+      const keys = qualifyConstantKeys(decl.offset, decl.name);
+      if (keys.every((key) => constants[key] === resolved.value)) continue;
+      for (const key of keys) constants[key] = resolved.value;
+      progressed = true;
     }
+    if (!progressed) break;
   }
 
   // Pass 2: walk declarations with brace depth tracking
@@ -658,6 +679,36 @@ function parseJvmRoutes(
     classPrefixes,
     constantAliases,
   };
+}
+
+interface JvmClassSpan {
+  name: string;
+  /** 类体起始 `{` 的偏移。 */
+  start: number;
+  /** 类体结束 `}` 的偏移。 */
+  end: number;
+}
+
+/** 收集类 / 接口 / 对象 / 记录 / 枚举的类体范围，用于生成嵌套类限定名的常量键。 */
+function collectJvmClassSpans(clean: string): JvmClassSpan[] {
+  const spans: JvmClassSpan[] = [];
+  const mask = codeMask(clean);
+  const declRe = /\b(?:class|interface|object|record|enum)\s+([A-Za-z_]\w*)/g;
+  let match: RegExpExecArray | null;
+  while ((match = declRe.exec(clean)) !== null) {
+    // 字符串字面量里的示例代码（"class Foo {"）不能当作真实声明
+    if (!mask[match.index]) continue;
+    const prev = match.index > 0 ? clean[match.index - 1] : "";
+    if (prev === ".") continue;
+    const bodyStart = clean.indexOf("{", match.index + match[0].length);
+    const semiIdx = clean.indexOf(";", match.index + match[0].length);
+    // 无类体的声明（如 `class Foo;`）不参与限定名计算
+    if (bodyStart < 0 || (semiIdx >= 0 && semiIdx < bodyStart)) continue;
+    const bodyEnd = findMatchingDelimiter(clean, bodyStart, "{", "}");
+    if (bodyEnd < 0) continue;
+    spans.push({ name: match[1], start: bodyStart, end: bodyEnd });
+  }
+  return spans;
 }
 
 function hasJvmRouteAnnotation(pending: PendingAnnotation[]): boolean {

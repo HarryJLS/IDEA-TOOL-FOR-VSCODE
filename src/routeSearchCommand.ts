@@ -97,15 +97,18 @@ export function registerRouteSearch(context: vscode.ExtensionContext): void {
       if (closed || !result) return;
       const maxResults = cachedMaxResults;
       const matches = matchRoutes(result.routes, picker.value);
+      const partialCount = result.routes.reduce((total, route) => total + (route.partial ? 1 : 0), 0);
       const notes = [
         result.limited ? "达到文件上限，可调整 maxFiles" : "",
         result.skippedCount ? `${result.skippedCount} 个文件无法读取或过大` : "",
+        partialCount ? `${partialCount} 条含未解析常量` : "",
       ].filter(Boolean);
       picker.title = `IDEA 路由检索 · ${matches.length} / ${result.routes.length} 个路由${matches.length > maxResults ? ` · 显示前 ${maxResults} 项` : ""}${notes.length ? ` · ${notes.join(" · ")}` : ""}`;
       picker.items = matches.length ? matches.slice(0, maxResults).map(({ route }) => ({
-        label: `${route.method} ${route.fullPath}`,
-        description: [route.container, route.handler].filter(Boolean).join("#") || route.framework,
-        detail: `${getRelativePath(route.file)}:${route.line + 1} · ${route.framework}`,
+        // 含未解析常量（定义在 jar 依赖等工作区外）的路由以 {常量名} 占位展示并加告警图标
+        label: `${route.partial ? "$(warning) " : ""}${route.method} ${route.fullPath}`,
+        description: `${[route.container, route.handler].filter(Boolean).join("#") || route.framework}${route.partial ? " · 常量未解析" : ""}`,
+        detail: `${getRelativePath(route.file)}:${route.line + 1} · ${route.framework}${route.unresolvedRefs?.length ? ` · 未解析常量: ${route.unresolvedRefs.join("、")}` : ""}`,
         // Native text filtering cannot match a concrete URL against a parameterized route.
         alwaysShow: true,
         buttons: [copyButton],
@@ -198,9 +201,15 @@ export function registerRouteSearch(context: vscode.ExtensionContext): void {
       picker.onDidChangeValue(render),
       picker.onDidTriggerButton(() => { if (timer) clearTimeout(timer); void scan(true); }),
       picker.onDidTriggerItemButton(({ item }) => {
-        if (item.route) void vscode.env.clipboard.writeText(`${item.route.method} ${item.route.fullPath}`).then(undefined, (error) => {
+        const route = item.route;
+        if (!route) return;
+        void vscode.env.clipboard.writeText(`${route.method} ${route.fullPath}`).then(undefined, (error) => {
           void vscode.window.showErrorMessage(`IDEA 路由复制失败: ${error instanceof Error ? error.message : String(error)}`);
         });
+        // 复制含占位符的路由时提示手动替换，避免误以为可直接调用
+        if (route.partial) {
+          void vscode.window.showWarningMessage(`路由含未解析常量 ${(route.unresolvedRefs ?? []).join("、")}，已按 {常量名} 占位复制，请手动替换`);
+        }
       }),
       picker.onDidAccept(() => {
         if (picker.busy || timer) return;

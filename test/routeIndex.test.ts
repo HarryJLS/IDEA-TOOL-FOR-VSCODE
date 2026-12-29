@@ -53,6 +53,19 @@ test("index isolates constants and service contexts across workspace roots", asy
   assert.deepEqual(result.routes.map((r) => r.path).sort(), ["/one/users", "/two/users"]);
 });
 
+test("index upgrades placeholder routes with constants from another workspace root", async () => {
+  const data = new Map([
+    ["/share/Constants.java", 'package share; public class Constants { public class ServiceMappingPath { public static final String SALE = "/api/sale"; } }'],
+    ["/app/SaleController.java", 'package app; public class SaleController { @RequestMapping(value = Constants.ServiceMappingPath.SALE + "/queryPlanCode", method = RequestMethod.POST) public void queryPlanCode() {} }'],
+  ]);
+  const result = await new RouteIndex().scan({
+    listFiles: async () => [...data.keys()].map((file) => ({ file, root: file.split("/")[1] })),
+    readFile: async (file) => ({ version: "1", text: data.get(file)! }),
+  }, { isCancellationRequested: false });
+  assert.deepEqual(result.routes.map((route) => `${route.method} ${route.path}`), ["POST /api/sale/queryPlanCode"]);
+  assert.equal(result.routes[0].partial, undefined);
+});
+
 test("index reports bounded scans and skips unreadable files", async () => {
   const result = await new RouteIndex().scan({
     listFiles: async (limit) => {

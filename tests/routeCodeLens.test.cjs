@@ -183,6 +183,28 @@ public class OrderController {
   assert.match(env.status(), /\/mall\/api\/orders\/\{id\}/);
 });
 
+test('route CodeLens flags routes whose constants live outside the workspace', async () => {
+  const controller = `public class SaleActivityController {
+    @RequestMapping(value = Constants.ServiceMappingPath.SALE_ACTIVITY_CONFIG_SERVICE + "/queryPlanCode", method = RequestMethod.POST)
+    public String queryPlanCode() { return ""; }
+}`;
+
+  const env = setupEnv([['/project/src/SaleActivityController.java', controller]]);
+  const doc = env.makeDoc('/project/src/SaleActivityController.java', controller);
+  const lenses = env.provider().provideCodeLenses(doc);
+  assert.equal(lenses.length, 1);
+  assert.equal(lenses[0].range.start.line, 1);
+  assert.equal(
+    lenses[0].command.title,
+    '$(copy) $(warning) POST /{SALE_ACTIVITY_CONFIG_SERVICE}/queryPlanCode',
+  );
+  assert.match(lenses[0].command.tooltip, /常量未解析/);
+
+  await env.commands.get('starttool.copyRoute')(...lenses[0].command.arguments);
+  assert.equal(env.copied(), '/{SALE_ACTIVITY_CONFIG_SERVICE}/queryPlanCode');
+  assert.match(env.status(), /未解析常量/);
+});
+
 test('route CodeLens supports Go, Python, Rust, and TypeScript routes and merges same-path methods', async () => {
   const goCode = `package main
 func register(r *gin.Engine) {

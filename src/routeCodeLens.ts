@@ -21,6 +21,8 @@ export interface RouteLensGroup {
   /** Non-empty when clicking directly copies a single route string; otherwise QuickPick choices. */
   directCopyText?: string;
   choices: Array<{ label: string; copyText: string; detail: string }>;
+  /** 常量引用未能解析时给出提示，路径中以 {常量名} 占位。 */
+  unresolvedRefs?: string[];
 }
 
 const ROUTE_CODE_LENS_SELECTOR: vscode.DocumentSelector = [
@@ -72,7 +74,13 @@ export function buildRouteLensGroups(
     // Deduplicate by copyText while collecting all HTTP methods sharing that copyText
     const byCopyText = new Map<
       string,
-      { methods: Set<string>; fullPath: string; framework: string; copyText: string }
+      {
+        methods: Set<string>;
+        fullPath: string;
+        framework: string;
+        copyText: string;
+        unresolvedRefs: string[];
+      }
     >();
     for (const r of lineRoutes) {
       const copyText = formatCopyText(r, copyFormat);
@@ -83,52 +91,68 @@ export function buildRouteLensGroups(
           fullPath: r.fullPath,
           framework: r.framework,
           copyText,
+          unresolvedRefs: [],
         };
         byCopyText.set(copyText, entry);
       }
       entry.methods.add(r.method);
+      for (const ref of r.unresolvedRefs ?? []) {
+        if (!entry.unresolvedRefs.includes(ref)) entry.unresolvedRefs.push(ref);
+      }
     }
 
     const unique = [...byCopyText.values()];
     if (unique.length === 0) continue;
 
+    const methodPrefixOf = (item: { methods: Set<string> }) =>
+      item.methods.size === 1 && item.methods.has("ANY")
+        ? ""
+        : `${[...item.methods].join("/")} `;
+    // 常量定义在工作区外（jar 依赖）时路径含 {常量名} 占位符，需要在标题与提示中显式告知
+    const unresolvedNote = (refs: readonly string[]) =>
+      refs.length
+        ? `常量未解析：${refs.join("、")}；路径中以 {常量名} 占位，复制后需手动替换`
+        : undefined;
+
     if (unique.length <= 2) {
       for (const item of unique) {
-        const methodPrefix =
-          item.methods.size === 1 && item.methods.has("ANY")
-            ? ""
-            : `${[...item.methods].join("/")} `;
+        const methodPrefix = methodPrefixOf(item);
+        const note = unresolvedNote(item.unresolvedRefs);
         groups.push({
           line,
-          title: `$(copy) ${methodPrefix}${item.fullPath}`,
-          tooltip: `点击复制完整接口路由: ${item.copyText}`,
+          title: `$(copy) ${item.unresolvedRefs.length ? "$(warning) " : ""}${methodPrefix}${item.fullPath}`,
+          tooltip: note ? `${note}。点击复制: ${item.copyText}` : `点击复制完整接口路由: ${item.copyText}`,
           directCopyText: item.copyText,
           choices: [
             {
               label: `${methodPrefix}${item.fullPath}`,
               copyText: item.copyText,
-              detail: item.framework,
+              detail: note ? `${item.framework} · ${item.unresolvedRefs.join("、")} 未解析` : item.framework,
             },
           ],
+          ...(item.unresolvedRefs.length ? { unresolvedRefs: item.unresolvedRefs } : {}),
         });
       }
     } else {
       const choices = unique.map((item) => {
-        const methodPrefix =
-          item.methods.size === 1 && item.methods.has("ANY")
-            ? ""
-            : `${[...item.methods].join("/")} `;
+        const methodPrefix = methodPrefixOf(item);
         return {
           label: `${methodPrefix}${item.fullPath}`,
           copyText: item.copyText,
-          detail: item.framework,
+          detail: item.unresolvedRefs.length
+            ? `${item.framework} · ${item.unresolvedRefs.join("、")} 未解析`
+            : item.framework,
         };
       });
+      const allRefs = [...new Set(unique.flatMap((item) => item.unresolvedRefs))];
       groups.push({
         line,
-        title: `$(copy) 复制路由 (${choices.length} 个)…`,
-        tooltip: "点击选择要复制的完整接口路由",
+        title: `$(copy) ${allRefs.length ? "$(warning) " : ""}复制路由 (${choices.length} 个)…`,
+        tooltip: allRefs.length
+          ? `${unresolvedNote(allRefs)}。点击选择要复制的完整接口路由`
+          : "点击选择要复制的完整接口路由",
         choices,
+        ...(allRefs.length ? { unresolvedRefs: allRefs } : {}),
       });
     }
   }
@@ -455,7 +479,17 @@ export function registerRouteCodeLens(context: vscode.ExtensionContext): void {
         if (!textToCopy) return;
         try {
           await vscode.env.clipboard.writeText(textToCopy);
-          vscode.window.setStatusBarMessage(`$(check) 已复制接口路由: ${textToCopy}`, 2500);
+          const unresolvedRefs =
+            arg && typeof arg === "object" && arg.unresolvedRefs?.length
+              ? arg.unresolvedRefs
+              : undefined;
+          // 含未解析常量时提示占位符，避免把不完整路径当成可直接调用的接口
+          vscode.window.setStatusBarMessage(
+            unresolvedRefs
+              ? `$(warning) 已复制（含未解析常量 ${unresolvedRefs.join("、")}，需手动替换）: ${textToCopy}`
+              : `$(check) 已复制接口路由: ${textToCopy}`,
+            unresolvedRefs ? 4000 : 2500,
+          );
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           void vscode.window.showErrorMessage(`IDEA 路由复制失败: ${msg}`);
