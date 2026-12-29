@@ -337,6 +337,24 @@ body.resizing-h * {
   text-overflow: ellipsis;
 }
 
+/* 对比页按代码块 / 行部分勾选的标记（复选框同时呈三态横线） */
+.cg-partial-badge {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--btn-primary-bg);
+  border: 1px solid var(--btn-primary-bg);
+  opacity: 0.9;
+  white-space: nowrap;
+}
+
+.cg-file.selected .cg-partial-badge {
+  color: inherit;
+  border-color: currentColor;
+}
+
 .cg-dir-path {
   flex: 1 1 auto;
   min-width: 0;

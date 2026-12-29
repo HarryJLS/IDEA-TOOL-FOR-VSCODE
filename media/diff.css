@@ -166,17 +166,6 @@ button[aria-pressed="true"] {
   background: var(--vscode-toolbar-activeBackground, var(--diff-active-bg));
   opacity: 1;
 }
-.commit-button {
-  color: var(--vscode-gitDecoration-addedResourceForeground, var(--vscode-foreground));
-  font-weight: 500;
-}
-.commit-button:disabled {
-  opacity: 0.38;
-  cursor: default;
-}
-.commit-button:disabled:hover {
-  background: transparent;
-}
 .separator {
   height: 12px;
   border-left: 1px solid var(--diff-divider);

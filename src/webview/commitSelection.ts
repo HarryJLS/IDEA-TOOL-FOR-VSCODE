@@ -1,4 +1,9 @@
-import type { CommitSelectionScope, DiffChange } from '../diffTypes';
+import type { DiffChange } from '../diffTypes';
+import type {
+  CommitCheckState,
+  CommitSelectionSummary,
+  SerializedChangeSelection,
+} from '../types';
 import { buildPartialText } from './partialCommit';
 
 /**
@@ -7,16 +12,6 @@ import { buildPartialText } from './partialCommit';
  * - `Set`：只包含集合中的修改后行号；空集合表示整块排除。
  */
 export type ChangeSelection = ReadonlySet<number> | null;
-
-export type CommitCheckState = 'checked' | 'partial' | 'unchecked';
-
-export interface CommitSelectionSummary {
-  /** 至少包含一个变更的变更块数量 */
-  blocks: number;
-  /** 仅按行包含的修改后行数（整块包含的块不计入） */
-  lines: number;
-  scope: CommitSelectionScope | 'none';
-}
 
 /** 打开对比页时默认全部勾选，用户只需取消不想提交的代码块或代码行。 */
 export function createCommitSelection(changes: readonly DiffChange[]): ChangeSelection[] {
@@ -83,6 +78,54 @@ export function summarizeCommitSelection(
         ? 'lines'
         : 'mixed';
   return { blocks, lines, scope };
+}
+
+/** 把内存中的勾选状态转换为可跨 postMessage / 持久化传输的纯数据。 */
+export function serializeCommitSelections(selections: readonly ChangeSelection[]): SerializedChangeSelection[] {
+  return selections.map((selection) => selection === null ? null : Array.from(selection).sort((a, b) => a - b));
+}
+
+/** 根据文件级勾选状态（以及部分勾选的序列化数据）还原每个变更块的勾选。 */
+export function selectionsFromCommitState(
+  changes: readonly DiffChange[],
+  state: CommitCheckState,
+  serialized?: readonly SerializedChangeSelection[] | null,
+): ChangeSelection[] {
+  if (state === 'checked') return changes.map(() => null);
+  if (state === 'unchecked') return changes.map(() => new Set<number>());
+  if (!Array.isArray(serialized) || serialized.length !== changes.length) return changes.map(() => null);
+  return changes.map((change, index) => {
+    const entry = serialized[index];
+    if (entry === null) return null;
+    if (!Array.isArray(entry)) return new Set<number>();
+    const selected = new Set<number>();
+    for (const line of entry) {
+      if (Number.isInteger(line) && line >= change.modifiedStart && line < change.modifiedEnd) selected.add(line);
+    }
+    return selected;
+  });
+}
+
+/** 由变更块勾选推导文件级状态：整文件包含 / 部分包含 / 整文件排除。 */
+export function commitStateFromSelections(
+  changes: readonly DiffChange[],
+  selections: readonly ChangeSelection[],
+): CommitCheckState {
+  if (changes.length === 0) return 'unchecked';
+  let included = 0;
+  let whole = 0;
+  for (let index = 0; index < changes.length; index++) {
+    const selection = selections[index] ?? null;
+    if (selection === null) {
+      included++;
+      whole++;
+    } else if (selection.size > 0) {
+      included++;
+    }
+  }
+  if (included === 0) return 'unchecked';
+  if (whole === changes.length) return 'checked';
+  return 'partial';
 }
 
 /** 根据各变更块的勾选状态拼出「仅包含已勾选更改」的完整文件文本。 */

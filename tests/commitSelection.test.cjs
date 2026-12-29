@@ -7,8 +7,11 @@ const { computeDiffChanges } = loadSource('src/git/diffHunks.ts');
 const {
   buildCommitText,
   changeCheckState,
+  commitStateFromSelections,
   createCommitSelection,
   isLineIncluded,
+  selectionsFromCommitState,
+  serializeCommitSelections,
   summarizeCommitSelection,
   toggleChangeSelection,
   toggleLineSelection,
@@ -105,4 +108,40 @@ test('new files can include only selected inserted lines', () => {
   const none = toggleChangeSelection(null);
   assert.equal(buildCommitText(original, modified, changes, [none]).text, '');
   assert.equal(buildCommitText(original, modified, changes, [none]).summary.blocks, 0);
+});
+
+test('selection state serializes across the diff page and Commit view boundary', () => {
+  const original = 'l0\nl1\nl2\nl3\nl4\n';
+  const modified = 'l0\nL1\nl2\nnew-a\nnew-b\nl4\n';
+  const changes = computeDiffChanges(original, modified);
+
+  // 整文件默认全选 / 全不选
+  assert.deepEqual(plain(serializeCommitSelections(createCommitSelection(changes))), [null, null]);
+  assert.deepEqual(plain(selectionsFromCommitState(changes, 'checked')), [null, null]);
+  assert.deepEqual(
+    plain(selectionsFromCommitState(changes, 'unchecked').map((selection) => [...selection])),
+    [[], []],
+  );
+
+  // 部分勾选：第一块整块、第二块只保留修改后的第 4 行
+  const partial = [null, new Set([4])];
+  const serialized = serializeCommitSelections(partial);
+  assert.deepEqual(plain(serialized), [null, [4]]);
+  assert.equal(commitStateFromSelections(changes, partial), 'partial');
+
+  const restored = selectionsFromCommitState(changes, 'partial', serialized);
+  assert.equal(restored[0], null);
+  assert.deepEqual([...restored[1]], [4]);
+  assert.deepEqual(plain(serializeCommitSelections(restored)), [null, [4]]);
+
+  // 部分选择出错（长度不匹配 / 行号越界）时安全降级
+  assert.deepEqual(plain(serializeCommitSelections(selectionsFromCommitState(changes, 'partial', [null]))), [null, null]);
+  const sanitized = selectionsFromCommitState(changes, 'partial', [null, [99, 'x', 4]]);
+  assert.deepEqual([...sanitized[1]], [4]);
+
+  // 文件级状态推导：全部整块 → checked；无任何包含 → unchecked；其余 → partial
+  assert.equal(commitStateFromSelections(changes, [null, null]), 'checked');
+  assert.equal(commitStateFromSelections(changes, [new Set(), new Set()]), 'unchecked');
+  assert.equal(commitStateFromSelections(changes, [new Set(), new Set([3, 4])]), 'partial');
+  assert.equal(commitStateFromSelections([], []), 'unchecked');
 });

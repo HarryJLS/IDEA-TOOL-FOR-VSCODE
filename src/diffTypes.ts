@@ -1,4 +1,7 @@
 import type { MonacoTokenRule } from './theme/monacoTheme';
+import type { CommitCheckState, CommitSelectionScope, CommitSelectionSummary, DiffCommitSelectionState, SerializedChangeSelection } from './types';
+
+export type { CommitCheckState, CommitSelectionScope, CommitSelectionSummary, DiffCommitSelectionState, SerializedChangeSelection };
 
 /** 行范围使用 0-based、右端不包含；空范围准确表示新增或删除的锚点。 */
 export interface DiffChange {
@@ -33,9 +36,6 @@ export interface DiffEditorSettings {
   renderWhitespace: 'none' | 'boundary' | 'selection' | 'trailing' | 'all';
 }
 
-/** 提交所选更改的范围：整块、按行，或两者混合。 */
-export type CommitSelectionScope = 'block' | 'lines' | 'mixed';
-
 export interface IdeaDiffData {
   type: 'content';
   id: number;
@@ -52,6 +52,8 @@ export interface IdeaDiffData {
   edge?: 'first' | 'last';
   /** 仅从 Commit 工具窗口打开的工作区对比支持按代码块 / 行提交 */
   canCommit?: boolean;
+  /** 打开对比页时该文件在 Commit 视图中的勾选状态（用于恢复按块 / 按行选择） */
+  commitSelection?: DiffCommitSelectionState;
   settings: DiffEditorSettings;
 }
 
@@ -64,6 +66,8 @@ export type IdeaDiffToWebview = IdeaDiffData
   | { type: 'notice'; id: number; message: string }
   /** 所选更改已成功提交；页面随后关闭勾选控件，避免基于旧基线重复提交 */
   | { type: 'committed'; id: number }
+  /** Commit 视图更改了该文件的整文件勾选状态，对比页同步全部包含 / 全部排除 */
+  | { type: 'commitSelection'; id: number; state: CommitCheckState; selections?: SerializedChangeSelection[] }
   /** 当前 VS Code 主题的语法配色，页面据此定义 Monaco 主题；不带 id，与具体请求无关。 */
   | { type: 'theme'; rules: MonacoTokenRule[] };
 
@@ -73,7 +77,15 @@ export type IdeaDiffFromWebview = { type: 'ready' }
   | { type: 'source'; id: number; side: 'original' | 'modified'; line: number }
   | { type: 'error'; id: number; message: string }
   | { type: 'position'; id: number; selected: number }
-  | { type: 'commitSelection'; id: number; text: string; scope: CommitSelectionScope }
+  | {
+      type: 'selectionChanged';
+      id: number;
+      state: CommitCheckState;
+      selections: SerializedChangeSelection[];
+      summary: CommitSelectionSummary;
+      /** 仅 partial 时携带：按所选代码块 / 行构造的完整文件文本 */
+      text?: string;
+    }
   | { type: 'rendered'; id: number; changes: number; selected: number };
 
 export interface DiffWorkerRequest {

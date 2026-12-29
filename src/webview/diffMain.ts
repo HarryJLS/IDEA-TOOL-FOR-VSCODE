@@ -8,6 +8,7 @@ import 'monaco-editor/esm/vs/editor/browser/coreCommands.js';
 import 'monaco-editor/esm/vs/basic-languages/monaco.contribution.js';
 import 'monaco-editor/esm/vs/base/browser/ui/codicons/codicon/codicon.css';
 import type {
+  CommitCheckState,
   DiffChange,
   DiffInlineChange,
   DiffWorkerRequest,
@@ -15,6 +16,7 @@ import type {
   IdeaDiffData,
   IdeaDiffFromWebview,
   IdeaDiffToWebview,
+  SerializedChangeSelection,
 } from '../diffTypes';
 import {
   adjacentChangeIndex,
@@ -27,13 +29,14 @@ import {
 import {
   buildCommitText,
   changeCheckState,
-  createCommitSelection,
+  commitStateFromSelections,
   isLineIncluded,
+  selectionsFromCommitState,
+  serializeCommitSelections,
   summarizeCommitSelection,
   toggleChangeSelection,
   toggleLineSelection,
   type ChangeSelection,
-  type CommitCheckState,
 } from './commitSelection';
 
 declare function acquireVsCodeApi(): {
@@ -101,10 +104,10 @@ let persistTimer: ReturnType<typeof setTimeout> | undefined;
 let leftModel: monaco.editor.ITextModel | undefined;
 let rightModel: monaco.editor.ITextModel | undefined;
 let currentGutterWidth = 38;
-// 兼容升级窗口期间旧版 HTML 尚未包含提交控件的情况，避免整个页面初始化中断
-const commitSelectionBtn = document.getElementById('commit-selection') as HTMLButtonElement | null;
 /** 与 changes 下标对应的提交勾选状态；仅从 Commit 工具窗口打开的对比页存在。 */
 let commitSelections: ChangeSelection[] | undefined;
+/** 差异尚未计算完成时收到的勾选状态（打开文件或 Commit 视图同步过来）。 */
+let pendingCommitState: { state: CommitCheckState; selections?: SerializedChangeSelection[] } | undefined;
 
 const baseOptions: monaco.editor.IStandaloneEditorConstructionOptions = {
   readOnly: true,
@@ -400,6 +403,7 @@ function createCommitCheck(kind: 'block' | 'line'): HTMLButtonElement {
     decorate();
     updateCounter();
     scheduleDraw();
+    publishCommitSelection();
   });
   return button;
 }
@@ -863,57 +867,55 @@ function updateStats(): void {
   statsEl.replaceChildren(...nodes);
 }
 
-function updateCommitSelectionButton(): void {
-  if (!commitSelectionBtn) return;
-  const enabled = Boolean(data?.canCommit);
-  commitSelectionBtn.hidden = !enabled || loading;
-  if (!enabled) return;
-  const total = changes.length;
-  if (loading || !commitSelections || !total) {
-    commitSelectionBtn.textContent = '提交所选';
-    commitSelectionBtn.title = '在差异中间的勾选框中选择要提交的代码块或代码行';
-    commitSelectionBtn.disabled = true;
-    return;
-  }
+/** 把当前勾选状态同步给 Commit 视图，并附带仅含所选更改的文件文本。 */
+function publishCommitSelection(): void {
+  if (!data?.canCommit || !commitSelections || !changes.length) return;
   const summary = summarizeCommitSelection(changes, commitSelections);
-  if (summary.blocks === 0) {
-    commitSelectionBtn.textContent = `提交所选 (0/${total})`;
-    commitSelectionBtn.title = '在差异中间勾选要提交的代码块或代码行';
-    commitSelectionBtn.disabled = true;
-    return;
+  const state = commitStateFromSelections(changes, commitSelections);
+  const selections = serializeCommitSelections(commitSelections);
+  data.commitSelection = state === 'partial' ? { state, selections } : { state };
+  if (state === 'partial') {
+    const { text } = buildCommitText(data.original, data.modified, changes, commitSelections);
+    vscode.postMessage({ type: 'selectionChanged', id: requestId, state, selections, summary, text });
+  } else {
+    vscode.postMessage({ type: 'selectionChanged', id: requestId, state, selections, summary });
   }
-  commitSelectionBtn.textContent = `提交所选 (${summary.blocks}/${total})`;
-  const detail = summary.lines > 0
-    ? `已选 ${summary.blocks} 个变更块，其中按行选中 ${summary.lines} 行`
-    : `已选 ${summary.blocks} 个变更块`;
-  commitSelectionBtn.title = `${detail}；只提交中间打勾的代码块 / 代码行，未勾选的更改保留在本地`;
-  commitSelectionBtn.disabled = false;
 }
 
-/** 提交中间 gutter 中勾选的代码块 / 代码行；未勾选的本地修改保持原样。 */
-function commitSelection(): void {
-  if (!data || loading || !data.canCommit || !commitSelectionBtn || !commitSelections) return;
-  if (!changes.length) {
-    showNotice('当前文件没有可提交的更改。');
-    return;
+/** 应用来自 Commit 视图的文件级勾选状态；旧的部分选择失效时回退为全选并通知同步。 */
+function applyCommitSelectionState(
+  state: CommitCheckState,
+  serialized?: readonly SerializedChangeSelection[],
+): void {
+  if (!data?.canCommit) return;
+  if (state === 'partial' && (!serialized || serialized.length !== changes.length)) {
+    commitSelections = changes.map(() => null);
+    data.commitSelection = { state: 'checked' };
+    if (changes.length > 0) {
+      const summary = summarizeCommitSelection(changes, commitSelections);
+      vscode.postMessage({
+        type: 'selectionChanged',
+        id: requestId,
+        state: 'checked',
+        selections: serializeCommitSelections(commitSelections),
+        summary,
+      });
+    }
+  } else {
+    commitSelections = selectionsFromCommitState(changes, state, serialized);
+    data.commitSelection = state === 'partial' && serialized
+      ? { state, selections: serialized.map((entry) => entry === null ? null : [...entry]) }
+      : { state };
   }
-  const { text, summary } = buildCommitText(data.original, data.modified, changes, commitSelections);
-  if (summary.blocks === 0 || summary.scope === 'none') {
-    showNotice('请先在差异中间勾选要提交的代码块或代码行。');
-    return;
-  }
-  if (text === data.original) {
-    showNotice('所勾选的内容不包含可提交的更改。');
-    return;
-  }
-  vscode.postMessage({ type: 'commitSelection', id: requestId, text, scope: summary.scope });
+  decorate();
+  updateCounter();
+  scheduleDraw();
 }
 
 function updateCounter(): void {
   element('counter').textContent = data
     ? `${data.index + 1}/${data.total} 文件 · ${changes.length ? Math.max(0, selected + 1) : 0}/${changes.length} 更改`
     : '';
-  updateCommitSelectionButton();
 }
 
 function reveal(index: number): void {
@@ -960,7 +962,6 @@ async function calculate(edge?: 'first' | 'last'): Promise<void> {
   loading = true;
   commitSelections = undefined;
   element('loading').hidden = false;
-  updateCommitSelectionButton();
   scheduleDraw();
   try {
     const worker = await localWorker('diff');
@@ -977,8 +978,28 @@ async function calculate(edge?: 'first' | 'last'): Promise<void> {
       if (event.data.error) { showNotice(event.data.error); return; }
       changes = event.data.changes;
       inlineChanges = event.data.inline ?? [];
-      // 与 IDEA 一致：每次打开或重新计算后默认勾选所有变更
-      commitSelections = current.canCommit ? createCommitSelection(changes) : undefined;
+      let notifyInitialFallback = false;
+      if (current.canCommit) {
+        const initial = pendingCommitState ?? current.commitSelection;
+        pendingCommitState = undefined;
+        const initialState = initial?.state ?? 'checked';
+        if (initialState === 'partial' && (!initial?.selections || initial.selections.length !== changes.length)) {
+          // 文件内容或差异块数量已变化，旧的按块 / 按行选择不再适用：回退全选并同步 Commit 视图
+          commitSelections = changes.map(() => null);
+          current.commitSelection = { state: 'checked' };
+          notifyInitialFallback = changes.length > 0;
+        } else {
+          commitSelections = selectionsFromCommitState(changes, initialState, initial?.selections);
+          current.commitSelection = initialState === 'partial' && initial?.selections
+            ? {
+                state: initialState,
+                selections: initial.selections.map((entry) => entry === null ? null : [...entry]),
+              }
+            : { state: initialState };
+        }
+      } else {
+        commitSelections = undefined;
+      }
       decorate();
       drawLeftRuler();
       updateStats();
@@ -999,6 +1020,7 @@ async function calculate(edge?: 'first' | 'last'): Promise<void> {
       updateCounter();
       scheduleDraw();
       persist();
+      if (notifyInitialFallback) publishCommitSelection();
       if (!changes.length) showNotice(state.ignoreWhitespace ? '忽略空白后没有差异。' : '两个版本没有差异。');
       vscode.postMessage({ type: 'rendered', id: current.id, changes: changes.length, selected });
     };
@@ -1170,7 +1192,6 @@ function openSource(): void {
 
 element('native').onclick = () => { vscode.postMessage({ type: 'native', id: requestId }); };
 element('source').onclick = openSource;
-if (commitSelectionBtn) commitSelectionBtn.onclick = () => commitSelection();
 document.addEventListener('keydown', event => {
   if (event.key === 'F7' || (event.key === 'F5' && event.altKey)) {
     event.preventDefault();
@@ -1206,15 +1227,12 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       selected = -1;
       hovered = -1;
       commitSelections = undefined;
+      pendingCommitState = undefined;
       document.body.classList.remove('can-commit');
       syncCommitAccessibility();
       element('counter').textContent = '';
       element('diff-stats').replaceChildren();
       element('notice').hidden = true;
-      if (commitSelectionBtn) {
-        commitSelectionBtn.hidden = true;
-        commitSelectionBtn.disabled = true;
-      }
       drawLeftRuler();
       scheduleDraw();
       setFileName(message.filePath);
@@ -1230,9 +1248,11 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       selected = -1;
       hovered = -1;
       commitSelections = undefined;
+      pendingCommitState = message.commitSelection
+        ? { state: message.commitSelection.state, selections: message.commitSelection.selections }
+        : undefined;
       document.body.classList.toggle('can-commit', Boolean(message.canCommit));
       syncCommitAccessibility();
-      updateCommitSelectionButton();
       syncing = true;
       if (isSame && leftModel && rightModel) {
         if (leftModel.getValue() !== message.original) leftModel.setValue(message.original);
@@ -1279,8 +1299,15 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       break;
     case 'notice':
       showNotice(message.message);
-      updateCommitSelectionButton();
       break;
+    case 'commitSelection': {
+      pendingCommitState = { state: message.state, selections: message.selections };
+      if (data) data.commitSelection = pendingCommitState;
+      if (!loading && data?.canCommit && changes.length) {
+        applyCommitSelectionState(message.state, message.selections);
+      }
+      break;
+    }
     case 'committed':
       if (data) data.canCommit = false;
       commitSelections = undefined;

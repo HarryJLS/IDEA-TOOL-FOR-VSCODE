@@ -8,7 +8,7 @@ const { loadSource } = require('./helpers.cjs');
 const { computeDiffChanges } = loadSource('src/git/diffHunks.ts');
 const { buildPartialText } = loadSource('src/webview/partialCommit.ts');
 const { GitCliService } = loadSource('src/git/gitService.ts');
-const { commitPartialChange, getWorkingStatus } = loadSource('src/git/commit.ts');
+const { commitPartialChange, commitSelectedFiles, getWorkingStatus } = loadSource('src/git/commit.ts');
 
 test('buildPartialText commits only the selected block or modified line pairs', () => {
   const original = 'l0\nl1\nl2\nl3\nl4\n';
@@ -154,4 +154,43 @@ test('commitPartialChange supports new files and rejects unsupported deletions',
     }),
     /仅支持对修改或新增的文件/,
   );
+});
+
+test('commitSelectedFiles mixes whole files and block-selected files in one commit', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'jetlog-mixed-commit-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const git = new GitCliService(root);
+  await git.run(['init', '-b', 'main']);
+  await git.run(['config', 'user.name', 'Test User']);
+  await git.run(['config', 'user.email', 'test@example.com']);
+  await fs.writeFile(path.join(root, 'a.txt'), 'one\ntwo\nthree\n');
+  await fs.writeFile(path.join(root, 'b.txt'), 'b\n');
+  await git.run(['add', '.']);
+  await git.run(['commit', '-m', 'init']);
+
+  const modifiedA = 'ONE\ntwo\nTHREE\n';
+  await fs.writeFile(path.join(root, 'a.txt'), modifiedA);
+  await fs.writeFile(path.join(root, 'b.txt'), 'B\n');
+  await fs.writeFile(path.join(root, 'untracked.txt'), 'u\n');
+
+  // a.txt 只提交第一个代码块（one -> ONE），b.txt 整文件提交
+  const partialA = buildPartialText('one\ntwo\nthree\n', modifiedA, computeDiffChanges('one\ntwo\nthree\n', modifiedA), {
+    wholeChanges: new Set([0]),
+  });
+  assert.equal(partialA, 'ONE\ntwo\nthree\n');
+
+  const result = await commitSelectedFiles(
+    git,
+    [{ path: 'a.txt', partialText: partialA }, { path: 'b.txt' }],
+    'feat: mixed partial and whole files',
+    { amend: false, signoff: false, author: '', noVerify: false, push: false },
+  );
+  assert.match(result.shortHash, /^[0-9a-f]{7}$/);
+  assert.equal(await git.run(['show', 'HEAD:a.txt']), partialA);
+  assert.equal(await git.run(['show', 'HEAD:b.txt']), 'B\n');
+  // 未选中的修改与未跟踪文件保持原样
+  assert.equal(await fs.readFile(path.join(root, 'a.txt'), 'utf8'), modifiedA);
+  assert.equal(await fs.readFile(path.join(root, 'untracked.txt'), 'utf8'), 'u\n');
+  const status = await git.run(['status', '--porcelain']);
+  assert.equal(status.trim(), 'M a.txt\n?? untracked.txt');
 });
