@@ -52,6 +52,10 @@ export interface IdeaDiffData {
   edge?: 'first' | 'last';
   /** 仅从 Commit 工具窗口打开的工作区对比支持按代码块 / 行提交 */
   canCommit?: boolean;
+  /** 右侧为工作区文件时可直接编辑并保存（Ctrl+S） */
+  editable?: boolean;
+  /** 存在未保存草稿时，工作区文档中的已保存基线文本（用于恢复后正确标记未保存） */
+  savedModified?: string;
   /** 打开对比页时该文件在 Commit 视图中的勾选状态（用于恢复按块 / 按行选择） */
   commitSelection?: DiffCommitSelectionState;
   settings: DiffEditorSettings;
@@ -66,6 +70,8 @@ export type IdeaDiffToWebview = IdeaDiffData
   | { type: 'notice'; id: number; message: string }
   /** 所选更改已成功提交；页面随后关闭勾选控件，避免基于旧基线重复提交 */
   | { type: 'committed'; id: number }
+  /** 工作区文件的编辑保存结果 */
+  | { type: 'saveResult'; id: number; ok: boolean; message?: string }
   /** Commit 视图更改了该文件的整文件勾选状态，对比页同步全部包含 / 全部排除 */
   | { type: 'commitSelection'; id: number; state: CommitCheckState; selections?: SerializedChangeSelection[] }
   /** 当前 VS Code 主题的语法配色，页面据此定义 Monaco 主题；不带 id，与具体请求无关。 */
@@ -74,6 +80,10 @@ export type IdeaDiffToWebview = IdeaDiffData
 export type IdeaDiffFromWebview = { type: 'ready' }
   | { type: 'adjacent'; id: number; delta: -1 | 1 }
   | { type: 'native'; id: number }
+  /** 保存工作区右侧编辑后的完整文件内容 */
+  | { type: 'save'; id: number; text: string }
+  /** 右侧编辑草稿（仅保存在扩展内存，切走标签页再回来不丢失，按 Ctrl+S 才写入文件） */
+  | { type: 'draft'; id: number; text: string }
   | { type: 'source'; id: number; side: 'original' | 'modified'; line: number }
   | { type: 'error'; id: number; message: string }
   | { type: 'position'; id: number; selected: number }

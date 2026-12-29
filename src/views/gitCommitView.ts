@@ -54,13 +54,31 @@ function supportsPartialCommit(status: WorkingChangeStatus, xy?: string): boolea
   return true;
 }
 
+/** 统一路径写法：兼容 Git 正斜杠输出、VS Code fsPath 反斜杠与 Windows 盘符大小写。 */
+function normalizeFsPath(fsPath: string): string {
+  const resolved = path.resolve(fsPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/** 路径是否位于指定目录（包含目录本身）内。 */
+function isPathWithin(fsPath: string, root: string): boolean {
+  const target = normalizeFsPath(fsPath);
+  const base = normalizeFsPath(root);
+  return target === base || target.startsWith(base + path.sep);
+}
+
 /** 比较仓库根路径：兼容 Git 输出的正斜杠路径与 VS Code 文件系统路径的写法差异。 */
 function sameRepoRoot(left: string | undefined, right: string | undefined): boolean {
   if (!left || !right) return false;
-  if (left === right) return true;
-  const a = path.resolve(left);
-  const b = path.resolve(right);
-  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  return normalizeFsPath(left) === normalizeFsPath(right);
+}
+
+/** 是否为仓库内 .git 元数据路径（由仓库元数据 watcher 负责，避免重复触发刷新）。 */
+function isGitMetadataPath(fsPath: string, repoRoot: string): boolean {
+  if (!isPathWithin(fsPath, repoRoot)) return false;
+  const rel = path.relative(normalizeFsPath(repoRoot), normalizeFsPath(fsPath));
+  if (!rel || rel.startsWith('..')) return false;
+  return rel.split(/[\\/]+/).includes('.git');
 }
 
 /**
@@ -181,7 +199,7 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
   /** 外部（例如 Git Log 执行检出/拉取/合并）变更仓库后同步刷新 */
   refreshIfVisible(repoRoot?: string): void {
     if (!this.view?.visible) return;
-    if (repoRoot && this.activeRoot && path.resolve(repoRoot) !== path.resolve(this.activeRoot)) {
+    if (repoRoot && this.activeRoot && !sameRepoRoot(repoRoot, this.activeRoot)) {
       return;
     }
     this.scheduleRefresh();
@@ -189,7 +207,7 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
 
   private isPathInActiveRepo(fsPath: string | undefined): boolean {
     if (!fsPath || !this.activeRoot) return true;
-    return fsPath === this.activeRoot || fsPath.startsWith(this.activeRoot + path.sep);
+    return isPathWithin(fsPath, this.activeRoot);
   }
 
   private registerWorkspaceListeners(): void {
@@ -380,7 +398,7 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
     // 优先绑定当前活跃编辑器所在的仓库
     const activeDocPath = vscode.window.activeTextEditor?.document.uri.fsPath;
     const matched = activeDocPath
-      ? this.repos.find((r) => activeDocPath.startsWith(r.root + path.sep) || activeDocPath === r.root)
+      ? this.repos.find((r) => isPathWithin(activeDocPath, r.root))
       : undefined;
 
     this.activeRoot = matched?.root ?? this.repos[0].root;
@@ -394,21 +412,40 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
     this.disposeRepoWatcher();
 
     const seq = ++this.watcherSeq;
+    const schedule = (): void => this.scheduleRefresh();
+
+    // 工作区文件发生改动（包含构建产物、外部工具直接写盘等不触发保存事件的场景）时刷新；
+    // 忽略 .git 元数据，由下面的仓库 watcher 负责，避免重复触发。
+    const worktreeWatcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(repoRoot, '**/*'),
+    );
+    const onWorktreeEvent = (uri?: vscode.Uri): void => {
+      if (uri?.fsPath && (!this.isPathInActiveRepo(uri.fsPath) || isGitMetadataPath(uri.fsPath, repoRoot))) {
+        return;
+      }
+      schedule();
+    };
+    this.repoWatcherDisposables = [
+      worktreeWatcher,
+      worktreeWatcher.onDidChange(onWorktreeEvent),
+      worktreeWatcher.onDidCreate(onWorktreeEvent),
+      worktreeWatcher.onDidDelete(onWorktreeEvent),
+    ];
+
     // 使用实际 git dir（同时兼容 worktree 与 submodule），只监听轻量元数据
     void resolveGitDir(git).then((gitDir) => {
-      if (this.disposed || seq !== this.watcherSeq || this.activeRoot !== repoRoot) return;
+      if (this.disposed || seq !== this.watcherSeq || !sameRepoRoot(this.activeRoot, repoRoot)) return;
       this.activeGitDir = gitDir;
       const base = gitDir || path.join(repoRoot, '.git');
       const watcher = vscode.workspace.createFileSystemWatcher(
         new vscode.RelativePattern(base, '{HEAD,index,MERGE_HEAD,refs/**}'),
       );
-      const schedule = (): void => this.scheduleRefresh();
-      this.repoWatcherDisposables = [
+      this.repoWatcherDisposables.push(
         watcher,
         watcher.onDidChange(schedule),
         watcher.onDidCreate(schedule),
         watcher.onDidDelete(schedule),
-      ];
+      );
     });
   }
 

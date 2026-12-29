@@ -38,6 +38,7 @@ import {
   toggleLineSelection,
   type ChangeSelection,
 } from './commitSelection';
+import { applyChangeFromOriginal } from './applyChange';
 
 declare function acquireVsCodeApi(): {
   postMessage(message: IdeaDiffFromWebview): void;
@@ -108,6 +109,19 @@ let currentGutterWidth = 38;
 let commitSelections: ChangeSelection[] | undefined;
 /** 差异尚未计算完成时收到的勾选状态（打开文件或 Commit 视图同步过来）。 */
 let pendingCommitState: { state: CommitCheckState; selections?: SerializedChangeSelection[] } | undefined;
+/** 右侧为工作区文件时允许直接编辑并保存（Ctrl+S）。 */
+let editable = false;
+/** 磁盘 / 文档中已保存的右侧文本基线与最近一次保存请求的文本 */
+let savedText = '';
+let lastSaveText: string | undefined;
+let saving = false;
+let editDiffTimer: ReturnType<typeof setTimeout> | undefined;
+let editDiffSeq = 0;
+let pendingEditRecalc = false;
+/** 正在执行「用左侧覆盖右侧」，期间忽略重复点击并等待重算完成 */
+let applyingChange = false;
+/** 右侧编辑后差异重算尚未完成，期间禁用应用按钮避免使用过期变更块坐标 */
+let editDiffPending = false;
 
 const baseOptions: monaco.editor.IStandaloneEditorConstructionOptions = {
   readOnly: true,
@@ -163,9 +177,13 @@ const leftBlockSelects = leftGutterEl.querySelector('.gutter-selects') as HTMLEl
 const rightLineSelects = rightGutterEl.querySelector('.gutter-selects') as HTMLElement | null;
 const bridgeEl = element('bridge');
 const connectionsSvg = document.getElementById('connections')! as unknown as SVGSVGElement;
+// 旧版 HTML 没有覆盖按钮层；查询允许为空，不影响其它交互
+const bridgeActionsEl = document.getElementById('bridge-actions') as HTMLElement | null;
 const leftRulerEl = element('left-ruler');
 const leftRulerCanvas = element<HTMLCanvasElement>('left-ruler-canvas');
 const leftRulerThumb = element('left-ruler-thumb');
+// 旧版 HTML 可能没有保存按钮；查询允许为空，不影响只读对比
+const saveButton = document.getElementById('save') as HTMLButtonElement | null;
 
 const leftHunkPool: HTMLDivElement[] = [];
 const rightHunkPool: HTMLDivElement[] = [];
@@ -173,6 +191,7 @@ const leftLinePool: HTMLDivElement[] = [];
 const rightLinePool: HTMLDivElement[] = [];
 const blockSelectPool: HTMLButtonElement[] = [];
 const lineSelectPool: HTMLButtonElement[] = [];
+const applyButtonPool: HTMLButtonElement[] = [];
 
 /** 扩展侧下发的当前 VS Code 主题语法配色；为空时回退到 Monaco 内置主题的 token 颜色。 */
 let themeRules: monaco.editor.ITokenThemeRule[] = [];
@@ -304,6 +323,22 @@ modified.onDidScrollChange(event => {
 });
 original.onDidFocusEditorText(() => { lastSide = 'original'; scheduleDraw(); });
 modified.onDidFocusEditorText(() => { lastSide = 'modified'; scheduleDraw(); });
+modified.onDidChangeModelContent(() => {
+  if (syncing || !data || !editable) return;
+  data.modified = modified.getValue();
+  updateSaveState();
+  if (loading) {
+    pendingEditRecalc = true;
+    return;
+  }
+  if (applyingChange) {
+    // 用左侧覆盖右侧：由 applyChangeFromLeft 立即触发重算
+    scheduleDraw();
+    return;
+  }
+  scheduleEditDiff();
+  scheduleDraw();
+});
 for (const [editor, side] of [[original, 'original'], [modified, 'modified']] as const) {
   editor.onDidChangeCursorPosition(event => {
     if (loading || syncing) return;
@@ -497,6 +532,112 @@ function renderGutterSelects(visible: readonly number[], height: number, leftTop
   for (let i = used; i < lineSelectPool.length; i++) lineSelectPool[i].style.display = 'none';
 }
 
+/** 中间通道的「用左侧覆盖右侧」按钮：参考 IDEA Diff 变更块上的 >> 箭头。 */
+function createApplyButton(): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'apply-left-button';
+  button.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.6 6.4 8 3 12.4M8 3.6 11.4 8 8 12.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  button.addEventListener('pointerdown', event => event.stopPropagation());
+  button.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    const index = Number(button.dataset.index);
+    if (!Number.isInteger(index)) return;
+    applyChangeFromLeft(index);
+  });
+  return button;
+}
+
+/** 为当前可见的每个变更块渲染一个覆盖按钮；仅右侧可编辑（工作区文件）时显示。 */
+function renderApplyActions(visible: readonly number[], height: number, rightTop: number): void {
+  const active = Boolean(editable && data && leftModel && rightModel && changes.length && !loading && bridgeActionsEl);
+  if (!active || !bridgeActionsEl) {
+    for (const button of applyButtonPool) button.style.display = 'none';
+    return;
+  }
+  const lineHeight = modified.getOption(monaco.editor.EditorOption.lineHeight);
+  if (height < lineHeight) {
+    for (const button of applyButtonPool) button.style.display = 'none';
+    return;
+  }
+  const rightTopOffset = modified.getTopForLineNumber(1);
+  const disabled = applyingChange || editDiffPending;
+
+  while (applyButtonPool.length < visible.length) {
+    const button = createApplyButton();
+    bridgeActionsEl.appendChild(button);
+    applyButtonPool.push(button);
+  }
+  for (let i = 0; i < applyButtonPool.length; i++) {
+    const button = applyButtonPool[i];
+    if (i >= visible.length) {
+      button.style.display = 'none';
+      continue;
+    }
+    const index = visible[i];
+    const change = changes[index];
+    const start = change.modifiedStart;
+    const end = change.modifiedEnd;
+    const top = rightTopOffset + start * lineHeight - rightTop;
+    const bottom = rightTopOffset + end * lineHeight - rightTop;
+    const center = start === end ? top + lineHeight / 2 : (top + bottom) / 2;
+    // 大块跨越整个视口时把按钮钳制在可见范围内，保证始终可点击
+    const clamped = Math.max(lineHeight / 2 + 2, Math.min(height - lineHeight / 2 - 2, center));
+    const originalCount = change.originalEnd - change.originalStart;
+    const modifiedCount = end - start;
+    const kind = diffChangeKind(change);
+    const description = kind === 'inserted'
+      ? `删除右侧新增的 ${modifiedCount} 行`
+      : kind === 'deleted'
+        ? `恢复左侧被删除的 ${originalCount} 行`
+        : `用左侧 ${originalCount} 行替换右侧 ${modifiedCount} 行`;
+    const title = `用左侧覆盖右侧（${description}）`;
+    button.style.display = '';
+    button.style.top = `${Math.round(clamped)}px`;
+    button.dataset.index = String(index);
+    button.disabled = disabled;
+    button.classList.toggle('selected', index === selected);
+    button.title = title;
+    button.setAttribute('aria-label', title);
+  }
+}
+
+/** 把单个变更块替换为左侧（历史版本）代码；编辑进入右侧编辑器并走统一的未保存 / 保存流程。 */
+function applyChangeFromLeft(index: number): void {
+  if (!data || !editable || loading || applyingChange || editDiffPending || !leftModel || !rightModel) return;
+  const change = changes[index];
+  if (!change) return;
+  const previous = rightModel.getValue();
+  const next = applyChangeFromOriginal(leftModel.getValue(), previous, change);
+  if (next === previous) return;
+  applyingChange = true;
+  editDiffPending = true;
+  clearTimeout(editDiffTimer);
+  editDiffTimer = undefined;
+
+  // 仅替换最小差异区间，保留光标、滚动位置与撤销栈（Ctrl+Z 可撤销）
+  let prefix = 0;
+  const maxPrefix = Math.min(previous.length, next.length);
+  while (prefix < maxPrefix && previous.charCodeAt(prefix) === next.charCodeAt(prefix)) prefix++;
+  let suffix = 0;
+  const maxSuffix = Math.min(previous.length - prefix, next.length - prefix);
+  while (suffix < maxSuffix
+    && previous.charCodeAt(previous.length - 1 - suffix) === next.charCodeAt(next.length - 1 - suffix)) suffix++;
+  const from = rightModel.getPositionAt(prefix);
+  const to = rightModel.getPositionAt(previous.length - suffix);
+  const text = next.slice(prefix, next.length - suffix);
+  modified.executeEdits('apply-left', [{
+    range: new monaco.Range(from.lineNumber, from.column, to.lineNumber, to.column),
+    text,
+    forceMoveMarkers: true,
+  }]);
+  // executeEdits 同步触发 onDidChangeModelContent；这里立即重算差异，不等防抖
+  void recalculateEdited();
+  showNotice('已用左侧代码覆盖此更改块，按 Ctrl+S 保存。', 2200);
+  scheduleDraw();
+}
+
 function renderGutterSide(
   editor: monaco.editor.IStandaloneCodeEditor,
   model: monaco.editor.ITextModel | undefined,
@@ -632,6 +773,7 @@ function drawFrame(): void {
   renderGutterSide(original, leftModel, true, visible, leftGutterHunks, leftHunkPool, leftGutterLines, leftLinePool, height);
   renderGutterSide(modified, rightModel, false, visible, rightGutterHunks, rightHunkPool, rightGutterLines, rightLinePool, height);
   renderGutterSelects(visible, height, leftTop, rightTop);
+  renderApplyActions(visible, height, rightTop);
   updateLeftThumb();
 
   const leftLineCount = leftModel?.getLineCount() ?? 1;
@@ -826,7 +968,7 @@ function setFileName(filePath: string): void {
 }
 
 function setRevisionHeading(container: HTMLElement, rawLabel: string, filePath: string): void {
-  const cleanLabel = rawLabel.replace(/\s*·\s*只读$/, '');
+  const cleanLabel = rawLabel.replace(/\s*·\s*(?:只读|可编辑)$/, '');
   const icon = document.createElement('span');
   const iconKind = cleanLabel.startsWith('Working Tree')
     ? 'codicon-file-code'
@@ -918,6 +1060,126 @@ function updateCounter(): void {
     : '';
 }
 
+function isDirty(): boolean {
+  return editable && Boolean(rightModel) && rightModel!.getValue() !== savedText;
+}
+
+/** 更新右侧编辑态与工具栏保存按钮（未保存时高亮，保存中禁用）。 */
+function updateSaveState(): void {
+  const dirty = isDirty();
+  document.body.classList.toggle('diff-editable', editable);
+  // 仅可编辑（工作区文件）时中间通道的覆盖按钮可被辅助技术访问
+  if (editable) bridgeEl.removeAttribute('aria-hidden');
+  else bridgeEl.setAttribute('aria-hidden', 'true');
+  element('right-title').classList.toggle('dirty', dirty);
+  if (!saveButton) return;
+  saveButton.hidden = !editable;
+  saveButton.disabled = !dirty || saving || loading;
+  saveButton.classList.toggle('dirty', dirty && !saving);
+  saveButton.textContent = saving ? '保存中…' : '保存';
+}
+
+function requestSave(): void {
+  if (!data || !editable || loading || !rightModel || saving) return;
+  const text = rightModel.getValue();
+  if (text === savedText) return;
+  saving = true;
+  lastSaveText = text;
+  updateSaveState();
+  vscode.postMessage({ type: 'save', id: requestId, text });
+}
+
+/** 立即把当前右侧文本作为草稿发给扩展，避免 Webview 隐藏销毁时丢失未保存编辑。 */
+function flushDraft(): void {
+  if (!data || !editable || !rightModel) return;
+  vscode.postMessage({ type: 'draft', id: requestId, text: rightModel.getValue() });
+}
+
+function scheduleEditDiff(): void {
+  editDiffPending = true;
+  clearTimeout(editDiffTimer);
+  editDiffTimer = setTimeout(() => {
+    editDiffTimer = undefined;
+    void recalculateEdited();
+  }, 180);
+}
+
+/** 右侧编辑后静默重算差异，保留光标、滚动与当前选中块，不显示加载遮罩。 */
+async function recalculateEdited(): Promise<void> {
+  const current = data;
+  if (!current || !editable || loading || !leftModel || !rightModel) {
+    applyingChange = false;
+    editDiffPending = false;
+    return;
+  }
+  const originalText = leftModel.getValue();
+  const modifiedText = rightModel.getValue();
+  current.modified = modifiedText;
+  // 同步草稿到扩展内存，Webview 因切走标签页被销毁后再次打开还能恢复未保存的编辑
+  vscode.postMessage({ type: 'draft', id: current.id, text: modifiedText });
+  const generation = ++computation;
+  const diffId = ++editDiffSeq;
+  try {
+    let worker = diffWorker;
+    if (!worker) {
+      worker = await localWorker('diff');
+      if (generation !== computation || data !== current || loading) {
+        worker.terminate();
+        activeWorkers.delete(worker);
+        applyingChange = false;
+        editDiffPending = false;
+        return;
+      }
+      diffWorker = worker;
+    }
+    worker.onerror = () => {
+      if (generation !== computation) return;
+      applyingChange = false;
+      editDiffPending = false;
+      showNotice('差异计算失败，可保存后重新打开对比页。');
+    };
+    worker.onmessage = (event: MessageEvent<DiffWorkerResult>) => {
+      if (generation !== computation || data !== current || event.data.id !== diffId) return;
+      applyingChange = false;
+      editDiffPending = false;
+      if (event.data.error) {
+        showNotice(event.data.error);
+        scheduleDraw();
+        return;
+      }
+      changes = event.data.changes;
+      inlineChanges = event.data.inline ?? [];
+      selected = Math.max(-1, Math.min(selected, changes.length - 1));
+      hovered = -1;
+      if (current.canCommit) {
+        // 编辑可能增删变更块：块数变化后原按块 / 按行选择失效，回退全选并同步 Commit 视图
+        if (!commitSelections || commitSelections.length !== changes.length) {
+          commitSelections = changes.map(() => null);
+          current.commitSelection = { state: 'checked' };
+        }
+      }
+      decorate();
+      drawLeftRuler();
+      updateStats();
+      updateCounter();
+      scheduleDraw();
+      persist();
+      if (current.canCommit) publishCommitSelection();
+    };
+    const message: DiffWorkerRequest = {
+      id: diffId,
+      original: originalText,
+      modified: modifiedText,
+      ignoreWhitespace: state.ignoreWhitespace,
+    };
+    worker.postMessage(message);
+  } catch (error) {
+    applyingChange = false;
+    editDiffPending = false;
+    showNotice(error instanceof Error ? error.message : String(error));
+  }
+}
+
 function reveal(index: number): void {
   if (!changes.length) return;
   const targetIndex = Math.max(0, Math.min(changes.length - 1, index));
@@ -948,6 +1210,10 @@ function navigate(delta: -1 | 1): void {
   const index = adjacentChangeIndex(changes, selected, line, lastSide === 'original', delta);
   if (index >= 0 && index < changes.length) reveal(index);
   else {
+    if (editable && isDirty()) {
+      showNotice('当前文件有未保存的修改，请先保存（Ctrl+S）再切换文件。');
+      return;
+    }
     awaitingAdjacent = true;
     vscode.postMessage({ type: 'adjacent', id: data.id, delta });
   }
@@ -960,6 +1226,11 @@ async function calculate(edge?: 'first' | 'last'): Promise<void> {
   const generation = ++computation;
   if (diffWorker) { diffWorker.terminate(); activeWorkers.delete(diffWorker); diffWorker = undefined; }
   loading = true;
+  clearTimeout(editDiffTimer);
+  editDiffTimer = undefined;
+  pendingEditRecalc = false;
+  applyingChange = false;
+  editDiffPending = false;
   commitSelections = undefined;
   element('loading').hidden = false;
   scheduleDraw();
@@ -1018,6 +1289,14 @@ async function calculate(edge?: 'first' | 'last'): Promise<void> {
       loading = false;
       awaitingAdjacent = false;
       updateCounter();
+      updateSaveState();
+      if (editable) {
+        if (rightModel && data && data.modified !== rightModel.getValue()) data.modified = rightModel.getValue();
+        if (pendingEditRecalc) {
+          pendingEditRecalc = false;
+          scheduleEditDiff();
+        }
+      }
       scheduleDraw();
       persist();
       if (notifyInitialFallback) publishCommitSelection();
@@ -1038,13 +1317,13 @@ async function calculate(edge?: 'first' | 'last'): Promise<void> {
   }
 }
 
-function showNotice(message: string): void {
+function showNotice(message: string, duration = 6000): void {
   awaitingAdjacent = false;
   element('loading').hidden = true;
   element('notice').textContent = message;
   element('notice').hidden = false;
   clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => { element('notice').hidden = true; }, 6000);
+  noticeTimer = setTimeout(() => { element('notice').hidden = true; }, duration);
 }
 
 function layout(): void {
@@ -1192,6 +1471,7 @@ function openSource(): void {
 
 element('native').onclick = () => { vscode.postMessage({ type: 'native', id: requestId }); };
 element('source').onclick = openSource;
+saveButton?.addEventListener('click', () => requestSave());
 document.addEventListener('keydown', event => {
   if (event.key === 'F7' || (event.key === 'F5' && event.altKey)) {
     event.preventDefault();
@@ -1201,6 +1481,11 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     event.stopPropagation();
     openSource();
+  } else if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (event.key === 's' || event.key === 'S')) {
+    if (!editable) return;
+    event.preventDefault();
+    event.stopPropagation();
+    requestSave();
   }
 }, true);
 
@@ -1228,8 +1513,19 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       hovered = -1;
       commitSelections = undefined;
       pendingCommitState = undefined;
+      editable = false;
+      savedText = '';
+      lastSaveText = undefined;
+      saving = false;
+      pendingEditRecalc = false;
+      applyingChange = false;
+      editDiffPending = false;
+      clearTimeout(editDiffTimer);
+      editDiffTimer = undefined;
+      modified.updateOptions({ readOnly: true, domReadOnly: true });
       document.body.classList.remove('can-commit');
       syncCommitAccessibility();
+      updateSaveState();
       element('counter').textContent = '';
       element('diff-stats').replaceChildren();
       element('notice').hidden = true;
@@ -1272,10 +1568,21 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       syncing = false;
       original.updateOptions(message.settings);
       modified.updateOptions(message.settings);
+      editable = Boolean(message.editable);
+      savedText = message.savedModified ?? message.modified;
+      lastSaveText = undefined;
+      saving = false;
+      pendingEditRecalc = false;
+      applyingChange = false;
+      editDiffPending = false;
+      clearTimeout(editDiffTimer);
+      editDiffTimer = undefined;
+      modified.updateOptions({ readOnly: !editable, domReadOnly: !editable });
       setFileName(message.filePath);
       setRevisionHeading(element('left-title'), message.leftLabel, message.filePath);
       setRevisionHeading(element('right-title'), message.rightLabel, message.filePath);
       element('notice').hidden = true;
+      updateSaveState();
       layout();
       void calculate(message.edge ?? (state.views[message.key] ? undefined : 'first'));
       break;
@@ -1317,6 +1624,20 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
       updateCounter();
       layout();
       break;
+    case 'saveResult': {
+      saving = false;
+      if (message.ok) {
+        savedText = lastSaveText ?? savedText;
+        lastSaveText = undefined;
+        updateSaveState();
+        showNotice('已保存。', 1400);
+      } else {
+        lastSaveText = undefined;
+        updateSaveState();
+        showNotice(message.message || '保存失败。');
+      }
+      break;
+    }
     case 'theme':
       themeRules = message.rules;
       applyTheme();
@@ -1324,13 +1645,19 @@ window.addEventListener('message', (event: MessageEvent<IdeaDiffToWebview>) => {
   }
 });
 
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushDraft();
+});
+
 window.addEventListener('pagehide', () => {
+  flushDraft();
   saveView();
   vscode.setState(state);
   closed = true;
   ++computation;
   clearTimeout(persistTimer);
   clearTimeout(noticeTimer);
+  clearTimeout(editDiffTimer);
   cancelAnimationFrame(frame);
   resizeObserver.disconnect();
   themeObserver.disconnect();

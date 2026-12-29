@@ -29,6 +29,7 @@ export function buildIdeaDiffHtml(webview: vscode.Webview, extensionUri: vscode.
     <span id="counter" class="counter" role="status" aria-live="polite"></span>
     <span class="separator toolbar-end-sep"></span>
     <div class="toolbar-group">
+      <button id="save" class="text-button save-button" title="保存工作区文件 (Ctrl+S)" hidden>保存</button>
       <button id="source" class="icon-button" title="跳转到源文件 (F4)" aria-label="跳转到源文件"><span class="codicon codicon-go-to-file"></span></button>
       <button id="native" class="text-button" title="使用 VS Code 原生对比，可编辑工作区文件">原生对比</button>
     </div>
@@ -42,7 +43,7 @@ export function buildIdeaDiffHtml(webview: vscode.Webview, extensionUri: vscode.
     <div id="left-ruler" class="left-ruler" aria-hidden="true"><canvas id="left-ruler-canvas"></canvas><div id="left-ruler-thumb"></div></div>
     <section id="original" aria-label="原始版本"></section>
     <div id="left-gutter" class="center-gutter left-gutter" aria-hidden="true"><div class="gutter-hunks"></div><div class="gutter-lines"></div><div class="gutter-selects gutter-block-selects"></div></div>
-    <div id="bridge" aria-hidden="true"><svg id="connections" xmlns="http://www.w3.org/2000/svg"></svg></div>
+    <div id="bridge" aria-hidden="true"><svg id="connections" xmlns="http://www.w3.org/2000/svg"></svg><div id="bridge-actions" class="bridge-actions"></div></div>
     <div id="right-gutter" class="center-gutter right-gutter" aria-hidden="true"><div class="gutter-hunks"></div><div class="gutter-lines"></div><div class="gutter-selects gutter-line-selects"></div></div>
     <section id="modified" aria-label="修改后版本"></section>
   </main>

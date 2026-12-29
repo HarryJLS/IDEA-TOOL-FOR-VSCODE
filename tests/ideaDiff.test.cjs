@@ -69,17 +69,54 @@ function harness(hooks = {}) {
   const scopes = [];
   const config = {};
   const disposable = { dispose() {} };
+  const textDocuments = [];
+  const appliedEdits = [];
+  const savedDocs = [];
   const uri = (scheme, path, query = '') => ({ scheme, path, query, toString: () => `${scheme}:${path}?${query}` });
+  const findDocument = value => textDocuments.find(doc => doc.uri.toString() === value.toString());
+  const openDocument = value => {
+    const existing = findDocument(value);
+    if (existing) return existing;
+    const doc = {
+      uri: value,
+      isDirty: false,
+      get text() { return value.text ?? ''; },
+      set text(next) { value.text = next; },
+      get lineCount() { return Math.max(3, (value.text ?? '').split('\n').length); },
+      getText() { return value.text ?? ''; },
+      positionAt(offset) { return { offset }; },
+      save: async () => { savedDocs.push(value); doc.isDirty = false; return true; },
+    };
+    if (value.scheme === 'file') textDocuments.push(doc);
+    return doc;
+  };
+  class WorkspaceEdit {
+    constructor() { this.replaces = []; }
+    replace(target, range, text) { this.replaces.push({ uri: target, range, text }); }
+  }
   const vscode = {
     Uri: { joinPath: (base, ...parts) => `${base}/${parts.join('/')}`, file: file => uri('file', file) },
     Range: class { constructor(...args) { this.args = args; } },
+    WorkspaceEdit,
     ViewColumn: { Active: -1 },
     ProgressLocation: { Notification: 15 },
     workspace: {
+      get textDocuments() { return textDocuments; },
       getConfiguration: (section, scope) => { scopes.push([section, scope]); return { get: (name, fallback) => config[name] ?? fallback }; },
       onDidChangeConfiguration: fn => { settingsChanges.push(fn); return disposable; },
       onDidChangeTextDocument: fn => { changes.push(fn); return disposable; },
-      openTextDocument: async value => ({ getText: () => value.text ?? '', uri: value, lineCount: 3 }),
+      openTextDocument: async value => openDocument(value),
+      applyEdit: async edit => {
+        appliedEdits.push(edit);
+        for (const { uri: target, text } of edit.replaces) {
+          const doc = findDocument(target);
+          if (doc) {
+            doc.text = text;
+            doc.isDirty = true;
+          }
+        }
+        return true;
+      },
       fs: {
         stat: async () => ({ size: 1 }),
         // 主题文件夹具：贡献的 Test Dark 主题只有一个 comment 规则
@@ -130,7 +167,7 @@ function harness(hooks = {}) {
     info: { leftUri: uri('git-jetlog', `/${encodeURIComponent(file)}`, `sha=${'a'.repeat(40)}`), rightUri: { ...uri('file', `/${file}`), text: rightText }, filePath: file, index: 0, total: 2 },
     source: 'log', title: file, token: 0, git,
   });
-  return { panels, commands, config, vscode, service, request, uri, changes, navigator, settingsChanges, scopes, themeChanges };
+  return { panels, commands, config, vscode, service, request, uri, changes, navigator, settingsChanges, scopes, themeChanges, textDocuments, appliedEdits, savedDocs };
 }
 
 test('IDEA Diff reuses one page, restores hidden contexts, reads exact paths and isolates repository caches', async t => {
@@ -728,4 +765,98 @@ test('IDEA Diff forwards Commit-page selection changes and applies whole-file se
   const before = panel.posted.length;
   h.service.setCommitSelection('/repo', 'f.txt', { state: 'checked' });
   assert.equal(panel.posted.length, before);
+});
+
+test('IDEA Diff marks working-tree files editable and saves edits back to the workspace document', async t => {
+  const h = harness(); t.after(() => h.service.dispose());
+  const git = { root: '/repo', run: async () => 'old\n' };
+  await h.service.open(h.request('edit.ts', git, 'new\n'));
+  const panel = h.panels.at(-1);
+  await panel.send({ type: 'ready' });
+  const content = panel.posted.filter(msg => msg.type === 'content').at(-1);
+  assert.equal(content.editable, true);
+  assert.equal(content.rightLabel, 'Working Tree · 可编辑');
+  assert.equal(content.leftLabel, `${'a'.repeat(8)} · 只读`);
+
+  // 保存编辑后的内容：应用到工作区文档并写入磁盘，返回 saveResult
+  await panel.send({ type: 'save', id: 0, text: 'edited\n' });
+  const result = panel.posted.filter(msg => msg.type === 'saveResult').at(-1);
+  assert.equal(result.ok, true);
+  assert.equal(h.textDocuments.length, 1);
+  assert.equal(h.textDocuments[0].getText(), 'edited\n');
+  assert.equal(h.textDocuments[0].isDirty, false);
+  assert.equal(h.appliedEdits.length, 1);
+  assert.equal(h.appliedEdits[0].replaces[0].text, 'edited\n');
+  assert.equal(h.savedDocs.length, 1);
+
+  // 保存后的文档变更事件不会把页面回刷成旧文本
+  const contentCount = panel.posted.filter(msg => msg.type === 'content').length;
+  for (const fn of h.changes) fn({ document: h.textDocuments[0], contentChanges: [{ text: 'edited\n' }] });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(panel.posted.filter(msg => msg.type === 'content').length, contentCount);
+
+  // 右侧为提交快照时只读，拒绝保存
+  await h.service.open({
+    info: {
+      leftUri: h.uri('git-jetlog', '/edit.ts', `sha=${'a'.repeat(40)}`),
+      rightUri: h.uri('git-jetlog', '/edit.ts', `sha=${'b'.repeat(40)}`),
+      filePath: 'edit.ts',
+      index: 0,
+      total: 1,
+    },
+    source: 'log',
+    title: 'edit.ts',
+    token: 0,
+    git: { root: '/repo2', run: async () => 'v1\nv2\n' },
+  });
+  const second = h.panels.at(-1);
+  await second.send({ type: 'ready' });
+  const secondContent = second.posted.filter(msg => msg.type === 'content').at(-1);
+  assert.equal(secondContent.editable, false);
+  assert.equal(secondContent.rightLabel, `${'b'.repeat(8)} · 只读`);
+  await second.send({ type: 'save', id: 0, text: 'hack\n' });
+  const rejected = second.posted.filter(msg => msg.type === 'saveResult').at(-1);
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.message, /仅工作区文件/);
+  assert.equal(h.textDocuments[0].getText(), 'edited\n');
+});
+
+test('IDEA Diff keeps unsaved right-side drafts across hidden webviews and clears them after save', async t => {
+  const h = harness(); t.after(() => h.service.dispose());
+  const git = { root: '/repo', run: async () => 'old\n' };
+  await h.service.open(h.request('draft.ts', git, 'saved\n'));
+  const panel = h.panels[0];
+  await panel.send({ type: 'ready' });
+  const latestContent = () => panel.posted.filter(msg => msg.type === 'content').at(-1);
+
+  // 右侧编辑草稿只保存在扩展内存，不写入工作区文档
+  await panel.send({ type: 'draft', id: 0, text: 'draft\n' });
+  assert.equal(h.appliedEdits.length, 0);
+  assert.equal(h.textDocuments[0].getText(), 'saved\n');
+
+  // 隐藏（Webview 销毁）后重新显示：恢复草稿并保留已保存基线用于未保存提示
+  panel.hide();
+  panel.reveal();
+  await panel.send({ type: 'ready' });
+  assert.equal(latestContent().modified, 'draft\n');
+  assert.equal(latestContent().savedModified, 'saved\n');
+  assert.equal(latestContent().editable, true);
+
+  // 编辑还原为已保存文本时清除草稿
+  await panel.send({ type: 'draft', id: 0, text: 'saved\n' });
+  panel.hide();
+  panel.reveal();
+  await panel.send({ type: 'ready' });
+  assert.equal(latestContent().modified, 'saved\n');
+  assert.equal(latestContent().savedModified, undefined);
+
+  // 保存草稿后草稿清空，后续隐藏恢复不再带 savedModified
+  await panel.send({ type: 'draft', id: 0, text: 'final\n' });
+  await panel.send({ type: 'save', id: 0, text: 'final\n' });
+  assert.equal(h.textDocuments[0].getText(), 'final\n');
+  panel.hide();
+  panel.reveal();
+  await panel.send({ type: 'ready' });
+  assert.equal(latestContent().modified, 'final\n');
+  assert.equal(latestContent().savedModified, undefined);
 });

@@ -162,6 +162,24 @@ button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-off
   background: var(--vscode-toolbar-hoverBackground, var(--diff-hover-bg));
   opacity: 1;
 }
+.text-button:disabled {
+  opacity: 0.38;
+  cursor: default;
+  background: transparent;
+}
+.save-button[hidden] {
+  display: none;
+}
+/* 有未保存修改时高亮保存按钮；保存成功后恢复普通文字按钮 */
+.save-button.dirty,
+.save-button.dirty:hover {
+  background: var(--vscode-button-background, #0e639c);
+  color: var(--vscode-button-foreground, #ffffff);
+  opacity: 1;
+}
+.save-button.dirty:hover {
+  background: var(--vscode-button-hoverBackground, var(--vscode-button-background, #1177bb));
+}
 button[aria-pressed="true"] {
   background: var(--vscode-toolbar-activeBackground, var(--diff-active-bg));
   opacity: 1;
@@ -261,6 +279,10 @@ button[aria-pressed="true"] {
   font-size: 11px;
   opacity: 0.80;
   flex-shrink: 0;
+}
+#right-title.dirty .rev-badge::after {
+  content: ' · 未保存';
+  color: var(--vscode-editorWarning-foreground, #cca700);
 }
 .rev-path {
   overflow: hidden;
@@ -481,6 +503,58 @@ button[aria-pressed="true"] {
 .right-gutter:hover .gutter-line-selects .commit-check:hover { opacity: 1; }
 body.vscode-high-contrast .commit-check,
 body.vscode-high-contrast-light .commit-check {
+  border-color: var(--vscode-contrastBorder, var(--vscode-editor-foreground));
+}
+
+/* 中央通道的「用左侧覆盖右侧」按钮（参考 IDEA Diff 变更块上的 >> 箭头） */
+.bridge-actions {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 3;
+}
+.apply-left-button {
+  pointer-events: auto;
+  position: absolute;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 34%, transparent);
+  border-radius: 50%;
+  background: var(--vscode-editor-background, #1e1e1e);
+  color: color-mix(in srgb, var(--vscode-editor-foreground, #cccccc) 78%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.8;
+  transition: background-color 100ms ease, border-color 100ms ease, color 100ms ease, opacity 100ms ease;
+}
+.apply-left-button svg {
+  display: block;
+  width: 11px;
+  height: 11px;
+}
+.apply-left-button:not(:disabled):hover,
+.apply-left-button.selected:not(:disabled) {
+  opacity: 1;
+  color: var(--vscode-button-foreground, #ffffff);
+  background: var(--vscode-button-background, #007acc);
+  border-color: var(--vscode-button-background, #007acc);
+}
+.apply-left-button:disabled {
+  opacity: 0.32;
+  cursor: default;
+}
+.apply-left-button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+body.vscode-high-contrast .apply-left-button,
+body.vscode-high-contrast-light .apply-left-button {
   border-color: var(--vscode-contrastBorder, var(--vscode-editor-foreground));
 }
 

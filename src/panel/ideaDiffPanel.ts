@@ -47,11 +47,13 @@ interface DiffPage {
   stale: boolean;
   navigatingId?: number;
   notice?: string;
+  /** 右侧直接编辑但尚未保存的草稿：仅保存在内存中，Webview 隐藏重建后可恢复 */
+  draftText?: string;
 }
 
 const MAX_CONTENT_BYTES = 1_500_000;
 
-/** 一个可复用的只读编辑器。关闭时释放 Monaco / Worker，恢复时重发当前内容。 */
+/** 可复用的差异编辑器：左侧旧版本只读，右侧工作区文件可直接编辑保存。关闭时释放 Monaco / Worker，恢复时重发当前内容。 */
 export class IdeaDiffPanel implements vscode.Disposable {
   static readonly viewType = 'gitJetLog.ideaDiff';
   private readonly pages = new Set<DiffPage>();
@@ -88,6 +90,9 @@ export class IdeaDiffPanel implements vscode.Disposable {
       for (const page of this.pages) {
         if (page.request.info.rightUri.scheme === 'file'
           && event.document.uri.toString() === page.request.info.rightUri.toString()) {
+          // 与页面当前文本一致（例如对比页自身保存触发的变更）无需回刷
+          const documentText = typeof event.document.getText === 'function' ? event.document.getText() : undefined;
+          if (documentText !== undefined && page.data && page.data.modified === documentText) continue;
           // 只刷新已存在的文档，不做文件轮询；包含未保存编辑。
           page.stale = true;
           clearTimeout(page.refreshTimer);
@@ -146,6 +151,7 @@ export class IdeaDiffPanel implements vscode.Disposable {
     page.controller?.abort();
     page.request = request;
     page.data = undefined;
+    page.draftText = undefined;
     page.notice = undefined;
     page.pendingEdge = request.edge;
     page.stale = true;
@@ -245,6 +251,12 @@ export class IdeaDiffPanel implements vscode.Disposable {
       case 'selectionChanged':
         this.handleSelectionChanged(page, message);
         break;
+      case 'save':
+        await this.saveModified(page, message);
+        break;
+      case 'draft':
+        this.handleDraft(page, message);
+        break;
       case 'rendered':
         this.output.appendLine(`IDEA Diff: ${info.filePath} · ${message.changes} 个更改`);
         break;
@@ -279,6 +291,84 @@ export class IdeaDiffPanel implements vscode.Disposable {
       summary: message.summary,
       text: state === 'partial' ? message.text : undefined,
     });
+  }
+
+  /** 缓存右侧未保存草稿：仅更新页面数据，不写入工作区文件，供 Webview 重建后恢复。 */
+  private handleDraft(
+    page: DiffPage,
+    message: Extract<IdeaDiffFromWebview, { type: 'draft' }>,
+  ): void {
+    const request = page.request;
+    if (request.info.rightUri.scheme !== 'file' || typeof message.text !== 'string') return;
+    if (Buffer.byteLength(message.text) > MAX_CONTENT_BYTES) return;
+    // 已还原为已保存内容：清除草稿
+    const baseline = page.data?.savedModified ?? page.data?.modified;
+    if (baseline !== undefined && message.text === baseline) {
+      page.draftText = undefined;
+      if (page.data) {
+        page.data.modified = message.text;
+        page.data.savedModified = undefined;
+      }
+      return;
+    }
+    if (page.data && page.draftText === undefined) {
+      // 第一次出现草稿：记录已保存基线，恢复后仍能提示未保存
+      page.data.savedModified = page.data.modified;
+    }
+    page.draftText = message.text;
+    if (page.data) page.data.modified = message.text;
+  }
+
+  /** 保存对比页右侧直接编辑后的工作区文件；仅右侧为工作区文件时允许。 */
+  private async saveModified(
+    page: DiffPage,
+    message: Extract<IdeaDiffFromWebview, { type: 'save' }>,
+  ): Promise<void> {
+    const request = page.request;
+    const uri = request.info.rightUri;
+    if (uri.scheme !== 'file') {
+      this.post(page, { type: 'saveResult', id: request.token, ok: false, message: '仅工作区文件可在对比页中直接编辑。' });
+      return;
+    }
+    const text = typeof message.text === 'string' ? message.text : '';
+    if (Buffer.byteLength(text) > MAX_CONTENT_BYTES) {
+      this.post(page, { type: 'saveResult', id: request.token, ok: false, message: '文件超过 1.5 MB 编辑上限，请使用原生对比。' });
+      return;
+    }
+    const previousModified = page.data?.modified;
+    // 保存完成前先按草稿处理：失败时保留未保存内容，成功后清除草稿标记
+    if (page.data) {
+      if (page.draftText === undefined && previousModified !== undefined) page.data.savedModified = previousModified;
+      page.data.modified = text;
+    }
+    page.draftText = text;
+    try {
+      const uriText = uri.toString();
+      const existing = vscode.workspace.textDocuments?.find(doc => doc.uri.toString() === uriText);
+      const doc = existing ?? await vscode.workspace.openTextDocument(uri);
+      if (page.disposed || page.request !== request) return;
+      if (doc.getText() !== text) {
+        const edit = new vscode.WorkspaceEdit();
+        edit.replace(uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), text);
+        const applied = await vscode.workspace.applyEdit(edit);
+        if (!applied) throw new Error('无法应用编辑，请重试。');
+      }
+      if (doc.isDirty) {
+        const saved = await doc.save();
+        if (!saved) throw new Error('文件未能写入磁盘。');
+      }
+      page.draftText = undefined;
+      if (page.data) {
+        page.data.modified = text;
+        page.data.savedModified = undefined;
+      }
+      this.post(page, { type: 'saveResult', id: request.token, ok: true });
+    } catch (error) {
+      if (page.disposed) return;
+      const detail = error instanceof Error ? error.message : String(error);
+      this.output.appendLine(`IDEA Diff 保存失败：${detail}`);
+      this.post(page, { type: 'saveResult', id: request.token, ok: false, message: `保存失败：${detail}` });
+    }
   }
 
   /** Commit 视图切换了整文件勾选：把最新状态同步给当前打开的该文件对比页。 */
@@ -331,20 +421,26 @@ export class IdeaDiffPanel implements vscode.Disposable {
     page.controller = controller;
     const sequence = ++page.loadSeq;
     try {
-      const [original, modified] = await Promise.all([
+      const [original, diskModified] = await Promise.all([
         this.read(request.info.leftUri, request.git, controller.signal), this.read(request.info.rightUri, request.git, controller.signal),
       ]);
       if (page.disposed || page.request !== request || sequence !== page.loadSeq || controller.signal.aborted) return;
       page.stale = false;
       page.notice = undefined;
-      if (page.data?.original === original && page.data.modified === modified) return;
+      const hasDraft = page.draftText !== undefined;
+      const modified = hasDraft ? page.draftText! : diskModified;
+      const savedModified = hasDraft ? diskModified : undefined;
+      if (page.data?.original === original
+        && page.data.modified === modified
+        && page.data.savedModified === savedModified) return;
       const key = `${request.git.root}\0${request.info.leftUri.toString()}\0${request.info.rightUri.toString()}`;
       page.data = {
-        type: 'content', id: request.token, key, original, modified,
+        type: 'content', id: request.token, key, original, modified, savedModified,
         language: languageForFile(request.info.filePath), filePath: request.info.filePath,
         leftLabel: revisionLabel(request.info.leftUri), rightLabel: revisionLabel(request.info.rightUri),
         index: request.info.index, total: request.info.total, settings: settingsFor(request),
         canCommit: Boolean(request.partialCommit),
+        editable: request.info.rightUri.scheme === 'file',
         commitSelection: request.partialCommit?.selection,
       };
       this.sendContent(page);
@@ -481,7 +577,7 @@ async function resolveSourceUri(info: OpenedDiffInfo, repoRoot: string, side: 'o
 }
 
 function revisionLabel(uri: vscode.Uri): string {
-  if (uri.scheme === 'file') return 'Working Tree · 只读';
+  if (uri.scheme === 'file') return 'Working Tree · 可编辑';
   const ref = new URLSearchParams(uri.query).get('sha') ?? '';
   return ref === EMPTY_TREE_REF ? '空版本' : `${ref.slice(0, 8)} · 只读`;
 }

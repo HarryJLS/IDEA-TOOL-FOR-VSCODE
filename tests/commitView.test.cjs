@@ -10,6 +10,7 @@ const { GitCliService } = loadSource('src/git/gitService.ts');
 function createMockVscode(rootPath) {
   const diffCalls = [];
   const listeners = { save: [], create: [], delete: [], rename: [], folders: [] };
+  const watchers = [];
 
   class RelativePattern {
     constructor(base, pattern) {
@@ -38,12 +39,16 @@ function createMockVscode(rootPath) {
       getConfiguration: () => ({
         get: (_k, def) => def,
       }),
-      createFileSystemWatcher: () => ({
-        onDidChange: () => ({ dispose() {} }),
-        onDidCreate: () => ({ dispose() {} }),
-        onDidDelete: () => ({ dispose() {} }),
-        dispose() {},
-      }),
+      createFileSystemWatcher: (pattern) => {
+        const record = { pattern, change: [], create: [], delete: [], disposed: false };
+        watchers.push(record);
+        return {
+          onDidChange: (fn) => { record.change.push(fn); return { dispose() {} }; },
+          onDidCreate: (fn) => { record.create.push(fn); return { dispose() {} }; },
+          onDidDelete: (fn) => { record.delete.push(fn); return { dispose() {} }; },
+          dispose: () => { record.disposed = true; },
+        };
+      },
       onDidSaveTextDocument: (fn) => { listeners.save.push(fn); return { dispose() {} }; },
       onDidCreateFiles: (fn) => { listeners.create.push(fn); return { dispose() {} }; },
       onDidDeleteFiles: (fn) => { listeners.delete.push(fn); return { dispose() {} }; },
@@ -66,7 +71,7 @@ function createMockVscode(rootPath) {
     },
   };
 
-  return { vscode, diffCalls };
+  return { vscode, diffCalls, watchers, listeners };
 }
 
 function toPlain(value) {
@@ -604,4 +609,60 @@ test('GitCommitViewProvider syncs partial block selection with the diff page and
   assert.equal(path.resolve(committedRepos[0]), root);
   const after = await waitFor(() => mockView.posted.find((m) => m.type === 'state'));
   assert.deepEqual(toPlain(after.partial), {});
+});
+
+test('GitCommitViewProvider refreshes automatically when a file is saved or changed on disk', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jetlog-commit-auto-refresh-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const git = new GitCliService(root);
+  await git.run(['init', '-b', 'main']);
+  await git.run(['config', 'user.name', 'Test User']);
+  await git.run(['config', 'user.email', 'test@example.com']);
+  await fs.writeFile(path.join(root, 'a.txt'), 'one\n');
+  await git.run(['add', '.']);
+  await git.run(['commit', '-m', 'init']);
+
+  const { vscode, watchers, listeners } = createMockVscode(root);
+  const { GitContentProvider } = loadSource('src/provider/gitContentProvider.ts', vscode);
+  const { GitCommitViewProvider } = loadSource('src/views/gitCommitView.ts', vscode);
+  const provider = new GitCommitViewProvider(
+    vscode.Uri.file(path.resolve(__dirname, '..')),
+    new GitContentProvider(),
+    { appendLine() {} },
+  );
+  t.after(() => provider.dispose());
+  const mockView = createMockWebviewView();
+  provider.resolveWebviewView(mockView.view);
+  await mockView.send({ type: 'ready' });
+  const initial = await waitFor(() => mockView.posted.find((m) => m.type === 'state'));
+  assert.equal(initial.changes.length, 0);
+
+  // 编辑器保存事件（fsPath 在 Windows 为反斜杠，仓库根路径来自 git 为正斜杠）必须触发刷新
+  await fs.writeFile(path.join(root, 'a.txt'), 'two\n');
+  mockView.posted.length = 0;
+  for (const fn of listeners.save) fn({ uri: vscode.Uri.file(path.join(root, 'a.txt')) });
+  const afterSave = await waitFor(
+    () => mockView.posted.find((m) => m.type === 'state' && m.changes.length === 1),
+    4000,
+  );
+  assert.equal(afterSave.changes[0].path, 'a.txt');
+  assert.equal(afterSave.changes[0].status, 'M');
+
+  // 工作区文件 watcher：捕获不经过编辑器保存的外部写入
+  const worktreeWatcher = watchers.find((w) => w.pattern?.pattern === '**/*');
+  assert.ok(worktreeWatcher, 'worktree watcher should be registered');
+  await fs.writeFile(path.join(root, 'b.txt'), 'external\n');
+  mockView.posted.length = 0;
+  for (const fn of worktreeWatcher.change) fn(vscode.Uri.file(path.join(root, 'b.txt')));
+  const afterExternal = await waitFor(
+    () => mockView.posted.find((m) => m.type === 'state' && m.changes.length === 2),
+    4000,
+  );
+  assert.deepEqual(toPlain(afterExternal.changes.map((c) => c.path)).sort(), ['a.txt', 'b.txt']);
+
+  // .git 元数据事件由仓库元数据 watcher 处理，工作区 watcher 不应重复触发刷新
+  mockView.posted.length = 0;
+  for (const fn of worktreeWatcher.change) fn(vscode.Uri.file(path.join(root, '.git', 'index')));
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  assert.equal(mockView.posted.filter((m) => m.type === 'state').length, 0);
 });
