@@ -174,14 +174,25 @@ test('GitCommitViewProvider loads changes, updates badge, preserves draft across
   assert.equal(initialState.lastCommit.hash, headHash);
   assert.equal(mockView.view.badge.value, 2, 'badge counts tracked changes when present');
 
-  // 同步草稿与取消勾选状态，切走再切回（模拟 retainContextWhenHidden: false）
+  // 同步草稿与取消勾选状态（勾选通过 setFileSelection 修改），切走再切回（模拟 retainContextWhenHidden: false）
+  await mockView.send({
+    type: 'setFileSelection',
+    paths: ['del.ts'],
+    included: false,
+  });
+  await mockView.send({
+    type: 'setFileSelection',
+    paths: ['untracked.ts'],
+    included: true,
+  });
   await mockView.send({
     type: 'syncState',
     state: {
       ...initialState.persisted,
       message: 'wip: draft message',
-      uncheckedChanges: ['del.ts'],
-      checkedUnversioned: ['untracked.ts'],
+      // 过期的勾选数组不应覆盖已通过 setFileSelection 保存的选择
+      uncheckedChanges: [],
+      checkedUnversioned: [],
     },
   });
 
@@ -415,4 +426,182 @@ test('GitCommitViewProvider + DiffNavigator jumps across hunks and switches file
   assert.match(openTabs[0].label, /^a\.txt /);
   assert.equal(closedTabs.length, 2);
   assert.match(closedTabs[1], /^b\.txt /);
+});
+
+test('GitCommitViewProvider persists directory grouping and selection across view instances', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jetlog-commit-persist-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const git = new GitCliService(root);
+  await git.run(['init', '-b', 'main']);
+  await git.run(['config', 'user.name', 'Test User']);
+  await git.run(['config', 'user.email', 'test@example.com']);
+  await fs.mkdir(path.join(root, 'src'), { recursive: true });
+  await fs.writeFile(path.join(root, 'src', 'a.ts'), 'const x = 1;\n');
+  await fs.writeFile(path.join(root, 'del.ts'), 'gone\n');
+  await git.run(['add', '.']);
+  await git.run(['commit', '-m', 'init']);
+
+  await fs.writeFile(path.join(root, 'src', 'a.ts'), 'const x = 2;\n');
+  await fs.rm(path.join(root, 'del.ts'));
+  await fs.writeFile(path.join(root, 'untracked.ts'), 'new file\n');
+
+  const { vscode } = createMockVscode(root);
+  const { GitContentProvider } = loadSource('src/provider/gitContentProvider.ts', vscode);
+  const { GitCommitViewProvider } = loadSource('src/views/gitCommitView.ts', vscode);
+
+  const store = new Map();
+  const memento = {
+    get: (key) => store.get(key),
+    update: async (key, value) => { store.set(key, value); },
+    keys: () => [...store.keys()],
+  };
+  const output = { appendLine() {} };
+  const extensionUri = vscode.Uri.file(path.resolve(__dirname, '..'));
+
+  // 第一个实例：切换按目录分组、取消勾选修改文件、勾选未跟踪文件
+  const first = new GitCommitViewProvider(
+    extensionUri, new GitContentProvider(), output, undefined, undefined, undefined, undefined, memento,
+  );
+  const firstView = createMockWebviewView();
+  first.resolveWebviewView(firstView.view);
+  await firstView.send({ type: 'ready' });
+  const firstState = await waitFor(() => firstView.posted.find((m) => m.type === 'state'));
+  await firstView.send({ type: 'setFileSelection', paths: ['src/a.ts'], included: false });
+  await firstView.send({ type: 'setFileSelection', paths: ['untracked.ts'], included: true });
+  await firstView.send({
+    type: 'syncState',
+    state: {
+      ...firstState.persisted,
+      groupByDirectory: true,
+    },
+  });
+  const savedGrouping = () => {
+    const snapshot = store.get('gitJetLog.commitViewStateByRepo');
+    if (!snapshot || typeof snapshot !== 'object') return false;
+    return Object.entries(snapshot).some(([key, value]) => path.resolve(key) === root && value?.groupByDirectory === true);
+  };
+  await waitFor(savedGrouping);
+  first.dispose();
+
+  // 模拟重新打开窗口：全新的 provider 实例从 memento 恢复
+  const second = new GitCommitViewProvider(
+    extensionUri, new GitContentProvider(), output, undefined, undefined, undefined, undefined, memento,
+  );
+  t.after(() => second.dispose());
+  const secondView = createMockWebviewView();
+  second.resolveWebviewView(secondView.view);
+  await secondView.send({ type: 'ready' });
+  const restored = await waitFor(() => secondView.posted.find((m) => m.type === 'state'));
+  assert.equal(restored.persisted.groupByDirectory, true);
+  assert.deepEqual(toPlain(restored.persisted.uncheckedChanges), ['src/a.ts']);
+  assert.deepEqual(toPlain(restored.persisted.checkedUnversioned), ['untracked.ts']);
+});
+
+test('GitCommitViewProvider syncs partial block selection with the diff page and commits selected content', async (t) => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'jetlog-commit-partial-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const git = new GitCliService(root);
+  await git.run(['init', '-b', 'main']);
+  await git.run(['config', 'user.name', 'Test User']);
+  await git.run(['config', 'user.email', 'test@example.com']);
+  await fs.writeFile(path.join(root, 'a.txt'), 'one\ntwo\nthree\n');
+  await fs.writeFile(path.join(root, 'b.txt'), 'b\n');
+  await git.run(['add', '.']);
+  await git.run(['commit', '-m', 'init']);
+  await fs.writeFile(path.join(root, 'a.txt'), 'ONE\ntwo\nTHREE\n');
+  await fs.writeFile(path.join(root, 'b.txt'), 'B\n');
+  await fs.writeFile(path.join(root, 'new.txt'), 'new\n');
+
+  const { vscode } = createMockVscode(root);
+  const { GitContentProvider } = loadSource('src/provider/gitContentProvider.ts', vscode);
+  const { GitCommitViewProvider } = loadSource('src/views/gitCommitView.ts', vscode);
+  const { computeDiffChanges } = loadSource('src/git/diffHunks.ts');
+  const { buildCommitText, serializeCommitSelections } = loadSource('src/webview/commitSelection.ts');
+
+  const openedDiffs = [];
+  const diffSync = [];
+  const committedRepos = [];
+  const ideaDiff = {
+    open: async (request) => { openedDiffs.push(request); return true; },
+    setCommitSelection: (...args) => diffSync.push(args),
+    notifyRepoCommitted: (repo) => committedRepos.push(repo),
+  };
+
+  const provider = new GitCommitViewProvider(
+    vscode.Uri.file(path.resolve(__dirname, '..')),
+    new GitContentProvider(),
+    { appendLine() {} },
+    undefined,
+    undefined,
+    undefined,
+    ideaDiff,
+  );
+  t.after(() => provider.dispose());
+  const mockView = createMockWebviewView();
+  provider.resolveWebviewView(mockView.view);
+  await mockView.send({ type: 'ready' });
+  const state = await waitFor(() => mockView.posted.find((m) => m.type === 'state'));
+  assert.deepEqual(toPlain(state.partial), {});
+  assert.deepEqual(toPlain(state.changes.map((c) => c.path)).sort(), ['a.txt', 'b.txt', 'new.txt']);
+
+  // 默认打开 a.txt 的对比页：整文件已勾选
+  await mockView.send({ type: 'openDiff', file: 'a.txt', status: 'M', unversioned: false });
+  await waitFor(() => openedDiffs.length === 1);
+  assert.deepEqual(toPlain(openedDiffs[0].partialCommit.selection), { state: 'checked' });
+
+  // 对比页中只勾选第一个代码块 → 同步为部分勾选，并在 Commit 视图标记文件已选中
+  const original = 'one\ntwo\nthree\n';
+  const modified = 'ONE\ntwo\nTHREE\n';
+  const changes = computeDiffChanges(original, modified);
+  const selections = [null, new Set()];
+  const { text, summary } = buildCommitText(original, modified, changes, selections);
+  mockView.posted.length = 0;
+  provider.applyDiffSelection({
+    repoRoot: root,
+    filePath: 'a.txt',
+    unversioned: false,
+    state: 'partial',
+    selections: serializeCommitSelections(selections),
+    summary,
+    text,
+  });
+  const fileSel = await waitFor(() => mockView.posted.find((m) => m.type === 'fileSelection'));
+  assert.equal(fileSel.file, 'a.txt');
+  assert.equal(fileSel.state, 'partial');
+  assert.deepEqual(toPlain(fileSel.summary), toPlain(summary));
+
+  // 再次打开 a.txt 时恢复部分勾选
+  await mockView.send({ type: 'openDiff', file: 'a.txt', status: 'M', unversioned: false });
+  await waitFor(() => openedDiffs.length === 2);
+  assert.deepEqual(toPlain(openedDiffs[1].partialCommit.selection), {
+    state: 'partial',
+    selections: toPlain(serializeCommitSelections(selections)),
+  });
+
+  // Commit 视图取消勾选整个 b.txt：同步到对比页
+  await mockView.send({ type: 'setFileSelection', paths: ['b.txt'], included: false });
+  const lastSync = diffSync.at(-1);
+  assert.equal(path.resolve(lastSync[0]), root);
+  assert.equal(lastSync[1], 'b.txt');
+  assert.deepEqual(toPlain(lastSync[2]), { state: 'unchecked' });
+
+  // 重新勾选 b.txt 与未跟踪 new.txt，a.txt 使用部分内容提交
+  await mockView.send({ type: 'setFileSelection', paths: ['b.txt', 'new.txt'], included: true });
+  mockView.posted.length = 0;
+  await mockView.send({
+    type: 'commit',
+    paths: ['a.txt', 'b.txt', 'new.txt'],
+    message: 'feat: synced partial commit',
+    options: { amend: false, signoff: false, author: '', noVerify: false, push: false },
+  });
+  const res = await waitFor(() => mockView.posted.find((m) => m.type === 'commitResult'));
+  assert.equal(res.ok, true, res.message);
+  assert.equal(await git.run(['show', 'HEAD:a.txt']), text);
+  assert.equal(await git.run(['show', 'HEAD:b.txt']), 'B\n');
+  assert.equal(await git.run(['show', 'HEAD:new.txt']), 'new\n');
+  assert.equal(await fs.readFile(path.join(root, 'a.txt'), 'utf8'), modified);
+  assert.equal(committedRepos.length, 1);
+  assert.equal(path.resolve(committedRepos[0]), root);
+  const after = await waitFor(() => mockView.posted.find((m) => m.type === 'state'));
+  assert.deepEqual(toPlain(after.partial), {});
 });

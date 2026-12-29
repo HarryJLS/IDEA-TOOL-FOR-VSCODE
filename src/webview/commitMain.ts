@@ -3,6 +3,7 @@ import type {
   CommitFromWebview,
   CommitHistoryItem,
   CommitRepoSummary,
+  CommitSelectionSummary,
   CommitToWebview,
   CommitViewPersistedState,
   LastCommitInfo,
@@ -79,6 +80,8 @@ let syncTimer: ReturnType<typeof setTimeout> | undefined;
 /** O(1) 勾选集合，与 persisted 数组保持同步，彻底消除大列表下 O(N^2) 线性扫描 */
 let uncheckedSet = new Set<string>();
 let checkedUnversionedSet = new Set<string>();
+/** 当前仓库中在 IDEA 对比页按代码块 / 行部分勾选的文件摘要 */
+let partialByPath = new Map<string, CommitSelectionSummary>();
 
 /** 折叠状态：默认展开 Changes；Unversioned Files 仅在无 tracked changes 时默认展开 */
 const collapsedGroups = new Set<string>(['unversioned']);
@@ -128,6 +131,7 @@ window.addEventListener('message', (ev: MessageEvent) => {
       persisted = { ...msg.persisted };
       uncheckedSet = new Set(persisted.uncheckedChanges);
       checkedUnversionedSet = new Set(persisted.checkedUnversioned);
+      partialByPath = new Map(Object.entries(msg.partial ?? {}));
 
       // 首次加载时如果 Changes 为空但有未跟踪文件，自动展开 Unversioned Files 方便直接勾选
       if (!hasReceivedInitialState) {
@@ -196,6 +200,21 @@ window.addEventListener('message', (ev: MessageEvent) => {
       break;
     }
 
+    case 'fileSelection': {
+      if (msg.state === 'partial') {
+        if (msg.summary) partialByPath.set(msg.file, { ...msg.summary });
+        else partialByPath.delete(msg.file);
+      } else {
+        partialByPath.delete(msg.file);
+      }
+      const item = changesByPath.get(msg.file);
+      if (item) {
+        setCheckedOnly(item, msg.state !== 'unchecked');
+        applyFileSelectionUi();
+      }
+      break;
+    }
+
     case 'notice':
       showBanner(msg.kind, msg.text, msg.kind === 'info');
       break;
@@ -205,12 +224,13 @@ window.addEventListener('message', (ev: MessageEvent) => {
 // ========== 状态同步与勾选计算 ==========
 
 function isChecked(item: WorkingFileChange): boolean {
+  if (partialByPath.has(item.path)) return true;
   return item.unversioned
     ? checkedUnversionedSet.has(item.path)
     : !uncheckedSet.has(item.path);
 }
 
-function setChecked(item: WorkingFileChange, checked: boolean): void {
+function setCheckedOnly(item: WorkingFileChange, checked: boolean): void {
   if (item.unversioned) {
     if (checked) checkedUnversionedSet.add(item.path);
     else checkedUnversionedSet.delete(item.path);
@@ -218,6 +238,12 @@ function setChecked(item: WorkingFileChange, checked: boolean): void {
     if (checked) uncheckedSet.delete(item.path);
     else uncheckedSet.add(item.path);
   }
+}
+
+/** 在 Commit 视图中切换文件勾选：明确勾选 / 取消会清除该文件在对比页中的部分勾选。 */
+function setChecked(item: WorkingFileChange, checked: boolean): void {
+  partialByPath.delete(item.path);
+  setCheckedOnly(item, checked);
 }
 
 function flushCheckSetsToPersisted(): void {
@@ -228,9 +254,24 @@ function flushCheckSetsToPersisted(): void {
 function setManyChecked(items: WorkingFileChange[], checked: boolean): void {
   for (const item of items) setChecked(item, checked);
   flushCheckSetsToPersisted();
+  post({ type: 'setFileSelection', paths: items.map((item) => item.path), included: checked });
   scheduleSyncState(true);
   renderChangesTree();
   updateActionState();
+}
+
+/** 对比页勾选变化后刷新本地复选框状态，不改变 partialByPath 中已有的部分勾选记录。 */
+function applyFileSelectionUi(): void {
+  flushCheckSetsToPersisted();
+  rerenderChangesPreservingScroll();
+  updateActionState();
+}
+
+/** 重绘变更列表但保留滚动位置（部分勾选标记与三态复选框需要整体重建）。 */
+function rerenderChangesPreservingScroll(): void {
+  const top = changesPaneEl.scrollTop;
+  renderChangesTree();
+  changesPaneEl.scrollTop = top;
 }
 
 function checkedChanges(): WorkingFileChange[] {
@@ -494,13 +535,16 @@ function renderFileRow(item: WorkingFileChange, showDirPath: boolean): string {
   const statusLetter = item.status === '?' ? 'U' : item.status;
   const checked = isChecked(item);
   const selected = item.path === selectedFilePath;
+  const partial = partialByPath.get(item.path);
   const renameHint = item.oldPath ? ` ← ${item.oldPath}` : '';
+  const rowTitle = partial ? `${item.path}${renameHint} · ${partialTitle(partial)}` : `${item.path}${renameHint}`;
 
-  return `<div class="cg-file ${statusClass}${selected ? ' selected' : ''}" data-path="${escAttr(item.path)}" title="${escAttr(item.path + renameHint)}">
-    <input type="checkbox" class="cg-chk" data-file-chk="${escAttr(item.path)}"${checked ? ' checked' : ''} />
+  return `<div class="cg-file ${statusClass}${selected ? ' selected' : ''}${partial ? ' cg-partial' : ''}" data-path="${escAttr(item.path)}" title="${escAttr(rowTitle)}">
+    <input type="checkbox" class="cg-chk" data-file-chk="${escAttr(item.path)}"${checked ? ' checked' : ''}${partial ? ' data-partial="1"' : ''} />
     <span class="cg-status">${statusLetter}</span>
     <span class="cg-icon">${fileIcon(fileName)}</span>
     <span class="cg-name">${esc(fileName)}</span>
+    ${partial ? `<span class="cg-partial-badge" title="${escAttr(partialTitle(partial))}">部分</span>` : ''}
     ${showDirPath && dirPath ? `<span class="cg-dir-path">${esc(dirPath)}</span>` : ''}
     <span class="cg-row-actions">
       <button class="row-act" data-row-act="diff" data-path="${escAttr(item.path)}" title="查看差异">
@@ -513,7 +557,23 @@ function renderFileRow(item: WorkingFileChange, showDirPath: boolean): string {
   </div>`;
 }
 
+/** 部分勾选的摘要提示文案 */
+function partialTitle(summary: CommitSelectionSummary): string {
+  const parts: string[] = [];
+  if (summary.blocks > 0) parts.push(`${summary.blocks} 个代码块`);
+  if (summary.lines > 0) parts.push(`${summary.lines} 行`);
+  return `已部分勾选${parts.length ? `：${parts.join('、')}` : ''}（在对比页中调整）`;
+}
+
 function applyTriStateCheckboxes(): void {
+  // 部分勾选的文件复选框呈三态（横线）
+  changesPaneEl.querySelectorAll<HTMLInputElement>('[data-file-chk]').forEach((input) => {
+    if (input.dataset.partial === '1') {
+      input.checked = true;
+      input.indeterminate = true;
+    }
+  });
+
   applyTriStateToInput(
     changesPaneEl.querySelector<HTMLInputElement>('[data-group-chk="changes"]'),
     trackedChanges,
@@ -532,14 +592,27 @@ function applyTriStateCheckboxes(): void {
   }
 }
 
+function groupCheckState(items: WorkingFileChange[]): { allChecked: boolean; indeterminate: boolean } {
+  if (items.length === 0) return { allChecked: false, indeterminate: false };
+  let allChecked = true;
+  let anyChecked = false;
+  for (const item of items) {
+    if (partialByPath.has(item.path)) {
+      allChecked = false;
+      anyChecked = true;
+      continue;
+    }
+    if (isChecked(item)) anyChecked = true;
+    else allChecked = false;
+  }
+  return { allChecked, indeterminate: !allChecked && anyChecked };
+}
+
 function applyTriStateToInput(input: HTMLInputElement | null, items: WorkingFileChange[]): void {
   if (!input) return;
-  let checkedCount = 0;
-  for (const item of items) {
-    if (isChecked(item)) checkedCount++;
-  }
-  input.checked = items.length > 0 && checkedCount === items.length;
-  input.indeterminate = checkedCount > 0 && checkedCount < items.length;
+  const state = groupCheckState(items);
+  input.checked = state.allChecked;
+  input.indeterminate = state.indeterminate;
 }
 
 // ========== 底部按钮与提示状态 ==========
@@ -672,8 +745,7 @@ function bindToolbarEvents(): void {
       ev.stopPropagation();
       const groupId = groupChk.dataset.groupChk;
       const groupItems = groupId === 'unversioned' ? unversionedChanges : trackedChanges;
-      const allChecked = groupItems.length > 0 && groupItems.every(isChecked);
-      setManyChecked(groupItems, !allChecked);
+      setManyChecked(groupItems, !groupCheckState(groupItems).allChecked);
       return;
     }
 
@@ -683,8 +755,7 @@ function bindToolbarEvents(): void {
       ev.stopPropagation();
       const key = dirChk.dataset.dirChk ?? '';
       const dirItems = dirItemsByKey.get(key) ?? [];
-      const allChecked = dirItems.length > 0 && dirItems.every(isChecked);
-      setManyChecked(dirItems, !allChecked);
+      setManyChecked(dirItems, !groupCheckState(dirItems).allChecked);
       return;
     }
 
@@ -695,10 +766,13 @@ function bindToolbarEvents(): void {
       const filePath = fileChk.dataset.fileChk ?? '';
       const item = changesByPath.get(filePath);
       if (!item) return;
-      setChecked(item, fileChk.checked);
+      // 部分勾选的文件点击后与 IDEA 一致：先整文件勾选，再次点击才取消
+      const included = partialByPath.has(item.path) ? true : fileChk.checked;
+      setChecked(item, included);
+      post({ type: 'setFileSelection', paths: [item.path], included });
       hideBanner();
       scheduleSyncState(false);
-      applyTriStateCheckboxes();
+      rerenderChangesPreservingScroll();
       updateActionState();
       return;
     }

@@ -4,16 +4,20 @@ import type {
   CommitFromWebview,
   CommitHistoryItem,
   CommitOptions,
+  CommitPartialRecord,
   CommitRepoSummary,
+  CommitSelectionSummary,
   CommitToWebview,
   CommitViewPersistedState,
+  DiffCommitSelectionState,
+  DiffCommitSelectionUpdate,
   LastCommitInfo,
   WorkingChangeStatus,
   WorkingFileChange,
 } from '../types';
 import {
   addToGitignore,
-  commitChanges,
+  commitSelectedFiles,
   getCommitMessageHistory,
   getCommitSnapshot,
   resolveGitDir,
@@ -40,6 +44,24 @@ import type { IdeaDiffPanel } from '../panel/ideaDiffPanel';
 export { buildSnapshotUri };
 
 const REFRESH_DEBOUNCE_MS = 500;
+/** 按仓库保存 Commit 视图选项与勾选状态，重启 VS Code 后仍能恢复（如按目录分组） */
+const PERSISTED_STATE_KEY = 'gitJetLog.commitViewStateByRepo';
+
+/** 部分提交只支持修改 / 新增文件，删除、重命名、复制与未解决冲突文件必须整文件处理。 */
+function supportsPartialCommit(status: WorkingChangeStatus, xy?: string): boolean {
+  if (status === 'D' || status === 'R' || status === 'C' || status === 'U') return false;
+  if (xy && ['AU', 'UD', 'UA', 'DU', 'AA', 'UU', 'DD'].includes(xy)) return false;
+  return true;
+}
+
+/** 比较仓库根路径：兼容 Git 输出的正斜杠路径与 VS Code 文件系统路径的写法差异。 */
+function sameRepoRoot(left: string | undefined, right: string | undefined): boolean {
+  if (!left || !right) return false;
+  if (left === right) return true;
+  const a = path.resolve(left);
+  const b = path.resolve(right);
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
 
 /**
  * 左侧活动栏「Git Commit」视图提供者（复刻 IntelliJ IDEA Commit 工具窗口）。
@@ -77,6 +99,9 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
 
   /** 按仓库保存轻量草稿与勾选覆盖，切换侧边栏或仓库不丢失 */
   private readonly stateByRepo = new Map<string, CommitViewPersistedState>();
+  /** 按仓库、按文件缓存对比页中按代码块 / 行勾选的结果，供 Commit 按钮部分提交 */
+  private readonly partialByRepo = new Map<string, Map<string, CommitPartialRecord>>();
+  private persistedLoaded = false;
   /** 本次会话中成功提交过的消息，置顶合并进提交消息历史 */
   private readonly sessionHistory: CommitHistoryItem[] = [];
 
@@ -89,6 +114,7 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
       new GitCliService(root),
     private readonly diffNavigator?: DiffNavigator,
     private readonly ideaDiff?: IdeaDiffPanel,
+    private readonly memento?: vscode.Memento,
   ) {
     this.registerWorkspaceListeners();
     this.diffNavigator?.registerSource({
@@ -210,8 +236,21 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
 
       case 'syncState':
         if (this.activeRoot) {
-          this.stateByRepo.set(this.activeRoot, { ...msg.state });
+          this.loadPersistedStates();
+          const current = this.getPersistedState(this.activeRoot);
+          const next: CommitViewPersistedState = {
+            ...msg.state,
+            // 勾选状态由 setFileSelection 与对比页同步权威维护，避免延迟到达的草稿同步覆盖较新的选择
+            uncheckedChanges: [...current.uncheckedChanges],
+            checkedUnversioned: [...current.checkedUnversioned],
+          };
+          this.stateByRepo.set(this.activeRoot, next);
+          this.savePersistedStates();
         }
+        return;
+
+      case 'setFileSelection':
+        this.setFileSelection(msg.paths, msg.included);
         return;
 
       case 'openDiff':
@@ -268,6 +307,7 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
           changes: [],
           lastCommit: null,
           persisted: this.defaultPersistedState(),
+          partial: {},
         });
         return;
       }
@@ -290,6 +330,7 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
         changes,
         lastCommit,
         persisted,
+        partial: this.partialSummariesFor(this.activeRoot),
       });
     } catch (err) {
       if (token !== this.refreshSeq) return;
@@ -405,7 +446,53 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
     };
   }
 
+  private loadPersistedStates(): void {
+    if (this.persistedLoaded) return;
+    this.persistedLoaded = true;
+    if (!this.memento) return;
+    const saved = this.memento.get<Record<string, Partial<CommitViewPersistedState>>>(PERSISTED_STATE_KEY);
+    if (!saved || typeof saved !== 'object') return;
+    for (const [root, raw] of Object.entries(saved)) {
+      const state = this.normalizePersistedState(raw);
+      if (state) this.stateByRepo.set(root, state);
+    }
+  }
+
+  private normalizePersistedState(raw: unknown): CommitViewPersistedState | undefined {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const input = raw as Partial<CommitViewPersistedState>;
+    const base = this.defaultPersistedState();
+    const bool = (value: unknown, fallback: boolean): boolean =>
+      typeof value === 'boolean' ? value : fallback;
+    const strings = (value: unknown): string[] =>
+      Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
+    return {
+      message: typeof input.message === 'string' ? input.message : base.message,
+      amend: bool(input.amend, base.amend),
+      signoff: bool(input.signoff, base.signoff),
+      author: typeof input.author === 'string' ? input.author : base.author,
+      runHooks: bool(input.runHooks, base.runHooks),
+      clearAfterCommit: bool(input.clearAfterCommit, base.clearAfterCommit),
+      groupByDirectory: bool(input.groupByDirectory, base.groupByDirectory),
+      singleClickDiff: bool(input.singleClickDiff, base.singleClickDiff),
+      doubleClickAction:
+        input.doubleClickAction === 'diff' || input.doubleClickAction === 'source'
+          ? input.doubleClickAction
+          : base.doubleClickAction,
+      uncheckedChanges: strings(input.uncheckedChanges),
+      checkedUnversioned: strings(input.checkedUnversioned),
+    };
+  }
+
+  private savePersistedStates(): void {
+    if (!this.memento) return;
+    const snapshot: Record<string, CommitViewPersistedState> = {};
+    for (const [root, state] of this.stateByRepo) snapshot[root] = { ...state };
+    void this.memento.update(PERSISTED_STATE_KEY, snapshot).then(undefined, () => undefined);
+  }
+
   private getPersistedState(repoRoot: string): CommitViewPersistedState {
+    this.loadPersistedStates();
     let state = this.stateByRepo.get(repoRoot);
     if (!state) {
       state = this.defaultPersistedState();
@@ -425,7 +512,118 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
 
     state.uncheckedChanges = state.uncheckedChanges.filter((p) => trackedPaths.has(p));
     state.checkedUnversioned = state.checkedUnversioned.filter((p) => unversionedPaths.has(p));
+
+    const partial = this.partialByRepo.get(repoRoot);
+    if (partial) {
+      const changeByPath = new Map(changes.map((change) => [change.path, change]));
+      for (const filePath of [...partial.keys()]) {
+        const item = changeByPath.get(filePath);
+        if (!item || !supportsPartialCommit(item.status, item.xy)) {
+          partial.delete(filePath);
+          continue;
+        }
+        // 部分勾选的文件在 Commit 视图中属于已选中，需要保持与持久化勾选状态一致
+        this.setPathIncluded(state, filePath, item.unversioned, true);
+      }
+    }
+    this.savePersistedStates();
     return { ...state };
+  }
+
+  private getPartialMap(repoRoot: string): Map<string, CommitPartialRecord> {
+    let map = this.partialByRepo.get(repoRoot);
+    if (!map) {
+      map = new Map();
+      this.partialByRepo.set(repoRoot, map);
+    }
+    return map;
+  }
+
+  private partialSummariesFor(repoRoot: string): Record<string, CommitSelectionSummary> {
+    const summaries: Record<string, CommitSelectionSummary> = {};
+    const map = this.partialByRepo.get(repoRoot);
+    if (map) {
+      for (const [filePath, record] of map) summaries[filePath] = { ...record.summary };
+    }
+    return summaries;
+  }
+
+  private isPathIncluded(state: CommitViewPersistedState, filePath: string, unversioned: boolean): boolean {
+    return unversioned ? state.checkedUnversioned.includes(filePath) : !state.uncheckedChanges.includes(filePath);
+  }
+
+  private setPathIncluded(state: CommitViewPersistedState, filePath: string, unversioned: boolean, included: boolean): void {
+    if (unversioned) {
+      if (included) {
+        if (!state.checkedUnversioned.includes(filePath)) state.checkedUnversioned.push(filePath);
+      } else {
+        state.checkedUnversioned = state.checkedUnversioned.filter((p) => p !== filePath);
+      }
+    } else if (included) {
+      state.uncheckedChanges = state.uncheckedChanges.filter((p) => p !== filePath);
+    } else if (!state.uncheckedChanges.includes(filePath)) {
+      state.uncheckedChanges.push(filePath);
+    }
+  }
+
+  /** 对比页勾选变化：同步文件级勾选状态和部分提交内容，并即时更新 Commit 视图。 */
+  applyDiffSelection(update: DiffCommitSelectionUpdate): void {
+    if (this.disposed) return;
+    const repoRoot = sameRepoRoot(update.repoRoot, this.activeRoot) ? this.activeRoot! : update.repoRoot;
+    const state = this.getPersistedState(repoRoot);
+    const partial = this.getPartialMap(repoRoot);
+    if (update.state === 'partial') {
+      if (!update.selections || !update.summary || typeof update.text !== 'string') return;
+      partial.set(update.filePath, {
+        selections: update.selections.map((entry) => entry === null ? null : [...entry]),
+        summary: { ...update.summary },
+        text: update.text,
+      });
+      this.setPathIncluded(state, update.filePath, update.unversioned, true);
+    } else {
+      partial.delete(update.filePath);
+      this.setPathIncluded(state, update.filePath, update.unversioned, update.state === 'checked');
+    }
+    this.savePersistedStates();
+    if (sameRepoRoot(repoRoot, this.activeRoot)) {
+      this.post({
+        type: 'fileSelection',
+        file: update.filePath,
+        state: update.state,
+        summary: update.state === 'partial' ? { ...update.summary! } : undefined,
+      });
+    }
+  }
+
+  /** Commit 视图切换了文件 / 分组复选框：清空这些文件的部分勾选并同步到已打开的对比页。 */
+  private setFileSelection(paths: string[], included: boolean): void {
+    if (!this.activeRoot) return;
+    const state = this.getPersistedState(this.activeRoot);
+    const partial = this.partialByRepo.get(this.activeRoot);
+    const byPath = new Map(this.currentChanges.map((change) => [change.path, change]));
+    for (const path of paths) {
+      if (typeof path !== 'string' || !path) continue;
+      const item = byPath.get(path);
+      const unversioned = item ? item.unversioned : state.checkedUnversioned.includes(path);
+      partial?.delete(path);
+      this.setPathIncluded(state, path, unversioned, included);
+      this.ideaDiff?.setCommitSelection(this.activeRoot, path, {
+        state: included ? 'checked' : 'unchecked',
+      });
+    }
+    this.savePersistedStates();
+  }
+
+  private getInitialDiffSelection(filePath: string, unversioned: boolean): DiffCommitSelectionState {
+    const partial = this.partialByRepo.get(this.activeRoot)?.get(filePath);
+    if (partial) {
+      return {
+        state: 'partial',
+        selections: partial.selections.map((entry) => entry === null ? null : [...entry]),
+      };
+    }
+    const state = this.getPersistedState(this.activeRoot);
+    return { state: this.isPathIncluded(state, filePath, unversioned) ? 'checked' : 'unchecked' };
   }
 
   /**
@@ -462,8 +660,11 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
       index: index >= 0 ? index : 0,
       total: Math.max(ordered.length, 1),
     };
+    const canPartialCommit = supportsPartialCommit(status);
+    const selection = canPartialCommit ? this.getInitialDiffSelection(filePath, unversioned) : undefined;
     const custom = !options?.native && await this.ideaDiff?.open({ info, source: 'commit', git: this.git,
-      title, token: openToken, edge: options?.edge });
+      title, token: openToken, edge: options?.edge,
+      partialCommit: canPartialCommit ? { filePath, status, unversioned, selection } : undefined });
     if (custom) info.custom = true;
     if (!custom) {
       await vscode.commands.executeCommand('vscode.diff', leftUri, rightUri, title, { preview: true });
@@ -600,10 +801,16 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
 
     this.post({ type: 'busy', busy: true, label: actionLabel });
 
+    const partialMap = this.activeRoot ? this.partialByRepo.get(this.activeRoot) : undefined;
+    const selections = paths.map((filePath) => {
+      const partial = partialMap?.get(filePath);
+      return partial ? { path: filePath, partialText: partial.text } : { path: filePath };
+    });
+
     try {
       const result = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Window, title: `IDEA Git: ${actionLabel}` },
-        () => commitChanges(this.git!, paths, message, options),
+        () => commitSelectedFiles(this.git!, selections, message, options),
       );
 
       this.output.appendLine(
@@ -617,6 +824,10 @@ export class GitCommitViewProvider implements vscode.WebviewViewProvider, vscode
         persisted.message = '';
       }
       persisted.amend = false;
+      if (partialMap && paths.length > 0) {
+        for (const filePath of paths) partialMap.delete(filePath);
+      }
+      this.ideaDiff?.notifyRepoCommitted(this.activeRoot);
 
       if (options.push && result.pushError) {
         this.output.appendLine(`[Commit] 推送失败：${result.pushError}`);

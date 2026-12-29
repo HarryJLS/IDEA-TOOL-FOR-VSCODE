@@ -1,4 +1,5 @@
 import * as fs from 'fs/promises';
+import * as os from 'os';
 import * as path from 'path';
 import type {
   CommitHistoryItem,
@@ -429,6 +430,170 @@ export async function commitChanges(
       pushError: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+/** 一次提交流程中的单个文件：`partialText` 存在时只提交该文件的这部分内容。 */
+export interface CommitFileSelection {
+  path: string;
+  /** 按代码块 / 行选择后的完整文件文本；未提供表示提交文件的全部变更 */
+  partialText?: string;
+}
+
+/**
+ * 提交选中的文件，支持同一次提交里混用「整文件提交」与「按代码块 / 行部分提交」。
+ *
+ * - 没有部分提交时直接沿用 `commitChanges` 的 `git commit --only` 流程；
+ * - 存在部分提交时，在临时 index 上从 HEAD 树出发：整文件路径用 `git add -A` 写入工作区当前内容，
+ *   部分提交路径用 `hash-object` + `update-index` 写入所选文本，再一次性 `git commit`；
+ * - 不修改用户真实暂存区里未勾选的内容，提交成功后只把本次提交路径同步到新 HEAD；
+ * - Amend / signoff / author / no-verify / 提交后推送语义与整文件提交保持一致。
+ */
+export async function commitSelectedFiles(
+  git: IGitService,
+  selections: readonly CommitFileSelection[],
+  message: string,
+  options: CommitOptions,
+): Promise<CommitResult> {
+  const bySelectedPath = new Map<string, string | undefined>();
+  for (const selection of selections) {
+    if (!selection || typeof selection.path !== 'string') continue;
+    const path = selection.path;
+    if (typeof selection.partialText === 'string') {
+      bySelectedPath.set(path, selection.partialText);
+    } else if (!bySelectedPath.has(path)) {
+      bySelectedPath.set(path, undefined);
+    }
+  }
+  const selectedPaths = Array.from(bySelectedPath.keys());
+  const partialEntries = selectedPaths
+    .map((path) => [path, bySelectedPath.get(path)] as const)
+    .filter((entry): entry is readonly [string, string] => entry[1] !== undefined);
+  if (partialEntries.length === 0) {
+    return commitChanges(git, selectedPaths, message, options);
+  }
+
+  const trimmed = message.trim();
+  if (!trimmed) {
+    throw new Error('请填写提交信息');
+  }
+  if (!options.amend && selectedPaths.length === 0) {
+    throw new Error('请至少选择一个要提交的文件');
+  }
+
+  const [statusList, hasHead, isMerging] = await Promise.all([
+    getWorkingStatus(git),
+    refExists(git, 'HEAD'),
+    refExists(git, 'MERGE_HEAD'),
+  ]);
+
+  if (options.amend && !hasHead) {
+    throw new Error('当前仓库还没有任何提交，无法 Amend');
+  }
+  if (isMerging) {
+    throw new Error('合并状态下暂不支持按代码块 / 行提交，请先完成合并或整文件提交');
+  }
+
+  const byPath = new Map(statusList.map((item) => [item.path, item]));
+  for (const [filePath] of partialEntries) {
+    if (!filePath) throw new Error('缺少要提交的文件路径');
+    const item = byPath.get(filePath);
+    if (!item) {
+      throw new Error('该文件已没有未提交的更改');
+    }
+    if (item.status === 'D' || item.status === 'R' || item.status === 'C' || UNMERGED_CODES.has(item.xy)) {
+      throw new Error('仅支持对修改或新增的文件按代码块 / 行提交');
+    }
+  }
+
+  const commitFlags: string[] = [];
+  if (options.amend) commitFlags.push('--amend');
+  if (options.signoff) commitFlags.push('--signoff');
+  if (options.noVerify) commitFlags.push('--no-verify');
+  if (options.author.trim()) commitFlags.push(`--author=${options.author.trim()}`);
+
+  const partialSet = new Set(partialEntries.map(([filePath]) => filePath));
+  const wholePaths = selectedPaths.filter((filePath) => !partialSet.has(filePath));
+
+  const tempIndex = path.join(
+    os.tmpdir(),
+    `idea-git-partial-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
+  const env = { GIT_INDEX_FILE: tempIndex };
+  try {
+    await git.run(hasHead ? ['read-tree', 'HEAD'] : ['read-tree', '--empty'], undefined, { env });
+
+    // 整文件提交：把所选路径在工作区里的当前状态写入临时 index（含重命名的旧路径、删除与未跟踪文件）
+    if (wholePaths.length > 0) {
+      const pathspecs = expandRenamePaths(wholePaths, byPath);
+      await git.run(['add', '-A', '--', ...pathspecs], undefined, { env });
+    }
+
+    for (const [filePath, partialText] of partialEntries) {
+      // 保留原有可执行位，新文件默认 100644
+      let mode = '100644';
+      try {
+        const ls = await git.run(['ls-files', '-s', '--', filePath]);
+        const match = /^(\d{6})\s/.exec(ls.trim());
+        if (match) mode = match[1];
+      } catch {
+        /* fall back to regular file mode */
+      }
+      const blob = (await git.run(['hash-object', '-w', '--stdin'], partialText)).trim();
+      if (!/^[\da-f]{40,64}$/i.test(blob)) {
+        throw new Error('写入 Git 对象失败，无法提交所选内容');
+      }
+      await git.run(
+        ['update-index', '--add', '--cacheinfo', `${mode},${blob},${filePath}`],
+        undefined,
+        { env },
+      );
+    }
+
+    await git.run(['commit', ...commitFlags, '-F', '-'], trimmed, { env });
+  } finally {
+    await fs.rm(tempIndex, { force: true }).catch(() => undefined);
+    await fs.rm(`${tempIndex}.lock`, { force: true }).catch(() => undefined);
+  }
+
+  const hash = (await git.run(['rev-parse', 'HEAD'])).trim();
+  const shortHash = hash.slice(0, 7);
+
+  // 真实暂存区同步为新 HEAD 的已提交路径；未选中的文件（包括暂存区里的其他更改）保持原样
+  const committedPathspecs = expandRenamePaths(selectedPaths, byPath);
+  if (committedPathspecs.length > 0) {
+    await git.run(['reset', '-q', 'HEAD', '--', ...committedPathspecs]).catch(() => undefined);
+  }
+
+  if (!options.push) {
+    return { hash, shortHash, pushed: false };
+  }
+
+  try {
+    await pushCurrentBranch(git);
+    return { hash, shortHash, pushed: true };
+  } catch (err) {
+    return {
+      hash,
+      shortHash,
+      pushed: false,
+      pushError: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
+ * 仅提交单个文件中的一部分内容（选中的代码块或代码行）。
+ * 保留旧入口，语义等价于只包含一个部分文件的 `commitSelectedFiles`。
+ */
+export async function commitPartialChange(
+  git: IGitService,
+  filePath: string,
+  partialText: string,
+  message: string,
+  options: CommitOptions,
+): Promise<CommitResult> {
+  if (!filePath) throw new Error('缺少要提交的文件路径');
+  return commitSelectedFiles(git, [{ path: filePath, partialText }], message, options);
 }
 
 /** 推送当前分支；无上游分支时自动选择 origin 或首个 remote 建立跟踪 */

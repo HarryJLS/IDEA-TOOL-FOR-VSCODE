@@ -41,9 +41,9 @@ export function buildIdeaDiffHtml(webview: vscode.Webview, extensionUri: vscode.
   <main id="diff-body">
     <div id="left-ruler" class="left-ruler" aria-hidden="true"><canvas id="left-ruler-canvas"></canvas><div id="left-ruler-thumb"></div></div>
     <section id="original" aria-label="原始版本"></section>
-    <div id="left-gutter" class="center-gutter left-gutter" aria-hidden="true"><div class="gutter-hunks"></div><div class="gutter-lines"></div></div>
+    <div id="left-gutter" class="center-gutter left-gutter" aria-hidden="true"><div class="gutter-hunks"></div><div class="gutter-lines"></div><div class="gutter-selects gutter-block-selects"></div></div>
     <div id="bridge" aria-hidden="true"><svg id="connections" xmlns="http://www.w3.org/2000/svg"></svg></div>
-    <div id="right-gutter" class="center-gutter right-gutter" aria-hidden="true"><div class="gutter-hunks"></div><div class="gutter-lines"></div></div>
+    <div id="right-gutter" class="center-gutter right-gutter" aria-hidden="true"><div class="gutter-hunks"></div><div class="gutter-lines"></div><div class="gutter-selects gutter-line-selects"></div></div>
     <section id="modified" aria-label="修改后版本"></section>
   </main>
   <div id="notice" class="notice" role="status" hidden></div>

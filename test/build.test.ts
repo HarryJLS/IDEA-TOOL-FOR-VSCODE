@@ -14,6 +14,8 @@ import {
   discoverBuildProjects,
   isWithinDir,
   parseCargoToml,
+  parseDotnetProject,
+  parseDotnetSolution,
   parseGoMod,
   parseGradleBuild,
   parseMavenPom,
@@ -486,6 +488,84 @@ test("BuildView deduplicates concurrent ensureLoaded, validates openFile by proj
     assert.deepEqual(opened, [a[0].id]);
     disposeCb();
     assert.equal(disposedCount, 6);
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test("parses .NET solutions and projects, builds dotnet tasks and dependency groups", async () => {
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "starttool-dotnet-"));
+  try {
+    const csproj = `<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>Demo.App</AssemblyName>
+    <Version>2.1.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="Serilog">
+      <Version>3.1.1</Version>
+    </PackageReference>
+    <ProjectReference Include="..\\Lib\\Lib.csproj" />
+  </ItemGroup>
+</Project>`;
+    const sln = [
+      "Microsoft Visual Studio Solution File, Format Version 12.00",
+      'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Demo.App", "src\\Demo.App\\Demo.App.csproj", "{11111111-1111-1111-1111-111111111111}"',
+      "EndProject",
+    ].join("\r\n");
+    await fs.mkdir(path.join(tmp, "src", "Demo.App"), { recursive: true });
+    await fs.mkdir(path.join(tmp, "obj"), { recursive: true });
+    await fs.writeFile(path.join(tmp, "Demo.sln"), sln);
+    await fs.writeFile(path.join(tmp, "src", "Demo.App", "Demo.App.csproj"), csproj);
+    // 构建产物目录中的伪造项目文件不应被识别
+    await fs.writeFile(
+      path.join(tmp, "obj", "Fake.csproj"),
+      '<Project><PropertyGroup><AssemblyName>Fake</AssemblyName></PropertyGroup></Project>',
+    );
+
+    const proj = parseDotnetProject(csproj, path.join(tmp, "src", "Demo.App", "Demo.App.csproj"), tmp);
+    assert.equal(proj.kind, "dotnet");
+    assert.equal(proj.name, "Demo.App");
+    assert.equal(proj.version, "2.1.0");
+    assert.equal(proj.dependencies.length, 3);
+    const nuget = proj.dependencies.filter((d) => d.scope === "nuget");
+    assert.equal(nuget.length, 2);
+    assert.equal(nuget.find((d) => d.name === "Newtonsoft.Json")?.version, "13.0.3");
+    assert.equal(nuget.find((d) => d.name === "Serilog")?.version, "3.1.1");
+    assert.equal(proj.dependencies.find((d) => d.scope === "project")?.name, "../Lib/Lib.csproj");
+    for (const id of ["restore", "compile", "test", "publish", "clean"]) {
+      assert.ok(proj.lifecycles.some((t) => t.id === id), `missing dotnet task ${id}`);
+    }
+    assert.equal(defaultCompileTask(proj)?.id, "compile");
+    assert.equal(defaultSyncTask(proj)?.id, "restore");
+
+    const plan = buildTaskCommand(proj, defaultCompileTask(proj)!);
+    assert.equal(path.basename(plan.executable).toLowerCase(), process.platform === "win32" ? "dotnet.exe" : "dotnet");
+    assert.deepEqual(plan.args, ["build", "Demo.App.csproj"]);
+    assert.equal(plan.cwd, path.join(tmp, "src", "Demo.App"));
+
+    const custom = buildCustomCommandPlan(proj, "test --no-restore");
+    assert.equal(path.basename(custom.executable).toLowerCase(), process.platform === "win32" ? "dotnet.exe" : "dotnet");
+    assert.deepEqual(custom.args, ["test", "--no-restore"]);
+    const customExplicit = buildCustomCommandPlan(proj, "dotnet publish -c Release");
+    assert.deepEqual(customExplicit.args, ["publish", "-c", "Release"]);
+
+    const solution = parseDotnetSolution(sln, path.join(tmp, "Demo.sln"), tmp);
+    assert.equal(solution.kind, "dotnet");
+    assert.equal(solution.name, "Demo");
+    assert.equal(solution.isRoot, true);
+    assert.equal(solution.dependencies[0].name, "Demo.App");
+    assert.equal(solution.dependencies[0].scope, "project");
+
+    const found = await discoverBuildProjects([tmp]);
+    const kinds = found.map((p) => p.kind);
+    assert.ok(kinds.includes("dotnet"));
+    assert.ok(found.some((p) => p.file.endsWith("Demo.sln")));
+    assert.ok(found.some((p) => p.name === "Demo.App"));
+    assert.ok(!found.some((p) => p.name === "Fake"), "obj directory should be skipped");
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
   }

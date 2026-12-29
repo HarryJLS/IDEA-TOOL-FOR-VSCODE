@@ -20,6 +20,7 @@ const KIND_LABELS = {
   rust: "Cargo",
   npm: "前端 / npm",
   python: "Python",
+  dotnet: ".NET",
 };
 
 let state = {
@@ -61,6 +62,9 @@ function makeMark(project) {
     const pm = project.packageManager || "npm";
     span.className = `lang-mark lm-${pm}`;
     span.textContent = pm;
+  } else if (project.kind === "dotnet") {
+    span.className = "lang-mark lm-dotnet";
+    span.textContent = "C#";
   } else {
     span.className = "lang-mark lm-python";
     span.textContent = "Py";
@@ -267,6 +271,26 @@ function renderDependenciesGroup(container, project, deps, groupLabel, forceOpen
     return;
   }
 
+  if (project.kind === "dotnet") {
+    const nuget = deps.filter((d) => d.scope !== "project");
+    const projectRefs = deps.filter((d) => d.scope === "project");
+    if (nuget.length) {
+      const h = document.createElement("div");
+      h.className = "sub-header";
+      h.textContent = `NuGet 包 (${nuget.length})`;
+      container.append(h);
+      for (const d of nuget) container.append(makeDepRow({ ...d, scope: undefined }));
+    }
+    if (projectRefs.length) {
+      const h = document.createElement("div");
+      h.className = "sub-header";
+      h.textContent = `项目引用 (${projectRefs.length})`;
+      container.append(h);
+      for (const d of projectRefs) container.append(makeDepRow({ ...d, scope: "project" }));
+    }
+    return;
+  }
+
   for (const d of deps) container.append(makeDepRow(d));
 }
 
@@ -465,6 +489,35 @@ function renderProjectBody(block, project, query) {
       for (const t of lifecycles) block.append(makeTaskRow(project, t));
     }
     renderDependenciesGroup(block, project, deps, "Python 依赖包", !!query && deps.length > 0);
+    return;
+  }
+
+  // --- 7. .NET: Solution / Project Quick Strip + NuGet & Project References ---
+  if (project.kind === "dotnet") {
+    if (!query) {
+      const strip = document.createElement("div");
+      strip.className = "quick-strip";
+      const quickDefs = [
+        ["sync", "restore 依赖", "sync"],
+        ["compile", "build 编译", "primary"],
+        ["test", "test 测试", ""],
+        ["publish", "publish 发布", "rust-rel"],
+        ["clean", "clean 清理", ""],
+      ];
+      for (const [id, text, cls] of quickDefs) {
+        const task = project.lifecycles.find((t) => t.id === id);
+        if (!task) continue;
+        strip.append(
+          pillBtn(text, `${task.command} ${task.args.join(" ")}`, cls, () => {
+            vscode.postMessage({ type: "runTask", projectId: project.id, taskId: task.id });
+          }),
+        );
+      }
+      block.append(strip);
+    } else if (lifecycles.length) {
+      for (const t of lifecycles) block.append(makeTaskRow(project, t));
+    }
+    renderDependenciesGroup(block, project, deps, "NuGet / 项目引用", !!query && deps.length > 0);
   }
 }
 
@@ -544,7 +597,7 @@ function render() {
     empty.className = "empty";
     empty.textContent = query
       ? "没有匹配的构建模块、任务或依赖"
-      : "未检测到 Maven / Gradle / Go / Cargo / npm / Python 构建文件。";
+      : "未检测到 Maven / Gradle / Go / Cargo / npm / Python / .NET 构建文件。";
     content.append(empty);
     $("statusText").textContent = `${state.projects.length} 个构建项目`;
     return;

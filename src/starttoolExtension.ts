@@ -639,7 +639,9 @@ async function initializeExtension(
               ? "例如：build --release 或 clippy"
               : project.kind === "npm"
                 ? "例如：run build 或 install"
-                : "例如：-m pip install -r requirements.txt 或 -m pytest";
+                : project.kind === "dotnet"
+                  ? "例如：build 或 test --no-restore 或 publish -c Release"
+                  : "例如：-m pip install -r requirements.txt 或 -m pytest";
     const input = await vscode.window.showInputBox({
       title: `自定义构建命令 (${project.name})`,
       prompt: `在 ${project.relativeDir} 中执行（自动附加默认构建工具前缀与所选工具链环境）`,

@@ -60,7 +60,7 @@ test('connection rendering visits only changes touching either viewport in large
   assert.deepEqual(plain(visibleDiffChanges(changes, 0, 5, 12000, 12005)), [0, 1000]);
 });
 
-function harness() {
+function harness(hooks = {}) {
   const panels = [];
   const commands = [];
   const changes = [];
@@ -74,6 +74,7 @@ function harness() {
     Uri: { joinPath: (base, ...parts) => `${base}/${parts.join('/')}`, file: file => uri('file', file) },
     Range: class { constructor(...args) { this.args = args; } },
     ViewColumn: { Active: -1 },
+    ProgressLocation: { Notification: 15 },
     workspace: {
       getConfiguration: (section, scope) => { scopes.push([section, scope]); return { get: (name, fallback) => config[name] ?? fallback }; },
       onDidChangeConfiguration: fn => { settingsChanges.push(fn); return disposable; },
@@ -96,6 +97,8 @@ function harness() {
       visibleTextEditors: [],
       onDidChangeActiveColorTheme: fn => { themeChanges.push(fn); return disposable; },
       showTextDocument: async (...args) => commands.push(['source', ...args]),
+      showInputBox: async () => undefined,
+      withProgress: async (_options, task) => task(),
       createWebviewPanel: (viewType, title, viewColumn, options) => {
         const posted = [];
         let receive;
@@ -122,7 +125,7 @@ function harness() {
   };
   const navigator = { bindCustomHost() {}, openAdjacentCustomDiff: async () => true };
   const { IdeaDiffPanel } = loadSource('src/panel/ideaDiffPanel.ts', vscode);
-  const service = new IdeaDiffPanel('/extension', navigator, { appendLine() {} });
+  const service = new IdeaDiffPanel('/extension', navigator, { appendLine() {} }, undefined, undefined, hooks.onCommitSelectionChanged);
   const request = (file, git, rightText = 'new') => ({
     info: { leftUri: uri('git-jetlog', `/${encodeURIComponent(file)}`, `sha=${'a'.repeat(40)}`), rightUri: { ...uri('file', `/${file}`), text: rightText }, filePath: file, index: 0, total: 2 },
     source: 'log', title: file, token: 0, git,
@@ -669,4 +672,60 @@ test('F4 jumpToSource opens the actual workspace file from historical commit dif
   await navigator.jumpToSource();
   assert.equal(h.commands.at(-1)[1].uri.scheme, 'file');
   assert.equal(h.commands.at(-1)[1].uri.path, '/repo/app/demo.py');
+});
+
+test('IDEA Diff forwards Commit-page selection changes and applies whole-file selection sync', async (t) => {
+  const updates = [];
+  const h = harness({ onCommitSelectionChanged: (update) => updates.push(update) });
+  t.after(() => h.service.dispose());
+
+  const original = '0\n1\n2\n3\n4\n';
+  const modified = '0\nA\n2\nB\n4\n';
+  const changes = computeDiffChanges(original, modified);
+  const { buildCommitText } = loadSource('src/webview/commitSelection.ts');
+  // 第一块整块保留，第二块整块取消
+  const { text, summary } = buildCommitText(original, modified, changes, [null, new Set()]);
+  assert.equal(summary.scope, 'block');
+
+  const git = { root: '/repo', run: async () => original };
+  const request = h.request('f.txt', git, modified);
+  request.source = 'commit';
+  request.partialCommit = { filePath: 'f.txt', status: 'M', unversioned: false, selection: { state: 'checked' } };
+  await h.service.open(request);
+  const panel = h.panels.at(-1);
+  await panel.send({ type: 'ready' });
+  const content = panel.posted.find((m) => m.type === 'content');
+  assert.equal(content.canCommit, true);
+  assert.deepEqual(plain(content.commitSelection), { state: 'checked' });
+
+  // 对比页勾选变化 → 转发给 Commit 视图（携带部分提交文本）
+  await panel.send({ type: 'selectionChanged', id: 0, state: 'partial', selections: [null, []], summary, text });
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].repoRoot, '/repo');
+  assert.equal(updates[0].filePath, 'f.txt');
+  assert.equal(updates[0].unversioned, false);
+  assert.equal(updates[0].state, 'partial');
+  assert.equal(updates[0].text, text);
+  assert.deepEqual(plain(updates[0].selections), [null, []]);
+  assert.deepEqual(plain(updates[0].summary), plain(summary));
+
+  // 缺少部分提交文本的 partial 消息会被忽略，不会污染 Commit 视图
+  await panel.send({ type: 'selectionChanged', id: 0, state: 'partial', selections: [null, []], summary });
+  assert.equal(updates.length, 1);
+
+  // Commit 视图勾选整个文件：向当前打开的同文件对比页下发同步消息
+  h.service.setCommitSelection('/repo', 'f.txt', { state: 'unchecked' });
+  const sync = panel.posted.at(-1);
+  assert.equal(sync.type, 'commitSelection');
+  assert.equal(sync.id, 0);
+  assert.equal(sync.state, 'unchecked');
+
+  // 仓库提交完成后关闭旧对比页的勾选控件
+  h.service.notifyRepoCommitted('/repo');
+  const committed = panel.posted.at(-1);
+  assert.equal(committed.type, 'committed');
+  assert.equal(committed.id, 0);
+  const before = panel.posted.length;
+  h.service.setCommitSelection('/repo', 'f.txt', { state: 'checked' });
+  assert.equal(panel.posted.length, before);
 });

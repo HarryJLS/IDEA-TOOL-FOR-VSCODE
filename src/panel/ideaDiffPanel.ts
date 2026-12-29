@@ -1,7 +1,15 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import type { DiffEditorSettings, IdeaDiffData, IdeaDiffFromWebview, IdeaDiffToWebview } from '../diffTypes';
+import type {
+  CommitCheckState,
+  DiffCommitSelectionState,
+  DiffEditorSettings,
+  IdeaDiffData,
+  IdeaDiffFromWebview,
+  IdeaDiffToWebview,
+} from '../diffTypes';
 import { isPathMissingInRevision, type IGitService } from '../git/gitService';
+import type { DiffCommitSelectionUpdate, WorkingChangeStatus } from '../types';
 import { isLatestDiffOpen, type DiffNavigator, type DiffSourceId, type OpenedDiffInfo } from '../provider/diffNavigator';
 import { decodeSnapshotPath, EMPTY_TREE_REF, GitContentProvider } from '../provider/gitContentProvider';
 import { buildIdeaDiffHtml } from './ideaDiffHtml';
@@ -15,6 +23,14 @@ export interface IdeaDiffRequest {
   viewColumn?: vscode.ViewColumn;
   token: number;
   edge?: 'first' | 'last';
+  /** 由 Commit 工具窗口打开、允许按代码块 / 单行提交时的文件信息 */
+  partialCommit?: {
+    filePath: string;
+    status: WorkingChangeStatus;
+    unversioned: boolean;
+    /** 打开时 Commit 视图中该文件的勾选状态（整文件包含 / 部分包含 / 排除） */
+    selection?: DiffCommitSelectionState;
+  };
 }
 
 interface DiffPage {
@@ -50,6 +66,8 @@ export class IdeaDiffPanel implements vscode.Disposable {
     private readonly navigator: DiffNavigator,
     private readonly output: vscode.OutputChannel,
     private readonly contentProvider?: GitContentProvider,
+    private readonly onRepoCommitted?: (repoRoot: string) => void,
+    private readonly onCommitSelectionChanged?: (update: DiffCommitSelectionUpdate) => void,
   ) {
     navigator.bindCustomHost(this);
     this.subscriptions.push(vscode.window.onDidChangeActiveColorTheme(() => {
@@ -224,9 +242,74 @@ export class IdeaDiffPanel implements vscode.Disposable {
         this.output.appendLine(`IDEA Diff: ${String(message.message).slice(0, 500)}`);
         this.post(page, { type: 'notice', id: request.token, message: '差异页面加载失败，可点击「原生对比」继续查看。' });
         break;
+      case 'selectionChanged':
+        this.handleSelectionChanged(page, message);
+        break;
       case 'rendered':
         this.output.appendLine(`IDEA Diff: ${info.filePath} · ${message.changes} 个更改`);
         break;
+    }
+  }
+
+  /** 接收对比页的勾选变化并转发给 Commit 视图，用于同步文件复选框与后续提交。 */
+  private handleSelectionChanged(
+    page: DiffPage,
+    message: Extract<IdeaDiffFromWebview, { type: 'selectionChanged' }>,
+  ): void {
+    const request = page.request;
+    const partial = request.partialCommit;
+    if (request.source !== 'commit' || !partial) return;
+    const state: CommitCheckState = message.state;
+    if (state !== 'checked' && state !== 'partial' && state !== 'unchecked') return;
+    if (state === 'partial' && (typeof message.text !== 'string' || !message.summary)) return;
+    const selections = state === 'partial' && Array.isArray(message.selections)
+      ? message.selections.map((entry) => entry === null ? null : [...entry])
+      : undefined;
+    const selection: DiffCommitSelectionState = state === 'partial'
+      ? { state, selections }
+      : { state };
+    partial.selection = selection;
+    if (page.data) page.data.commitSelection = selection;
+    this.onCommitSelectionChanged?.({
+      repoRoot: request.git.root,
+      filePath: partial.filePath,
+      unversioned: partial.unversioned,
+      state,
+      selections,
+      summary: message.summary,
+      text: state === 'partial' ? message.text : undefined,
+    });
+  }
+
+  /** Commit 视图切换了整文件勾选：把最新状态同步给当前打开的该文件对比页。 */
+  setCommitSelection(repoRoot: string, filePath: string, selection: DiffCommitSelectionState): void {
+    for (const page of this.pages) {
+      if (page.disposed || page.request.source !== 'commit') continue;
+      if (page.request.git.root !== repoRoot) continue;
+      const partial = page.request.partialCommit;
+      if (!partial || partial.filePath !== filePath) continue;
+      const next: DiffCommitSelectionState = selection.state === 'partial'
+        ? { state: 'partial', selections: selection.selections?.map((entry) => entry === null ? null : [...entry]) }
+        : { state: selection.state };
+      partial.selection = next;
+      if (page.data) page.data.commitSelection = next;
+      this.post(page, {
+        type: 'commitSelection',
+        id: page.request.token,
+        state: next.state,
+        selections: next.selections,
+      });
+    }
+  }
+
+  /** 仓库完成提交后关闭仍在显示的旧基线对比页上的勾选控件，避免继续基于旧 HEAD 选择。 */
+  notifyRepoCommitted(repoRoot: string): void {
+    for (const page of this.pages) {
+      if (page.disposed || page.request.source !== 'commit') continue;
+      if (page.request.git.root !== repoRoot) continue;
+      if (page.data) page.data.canCommit = false;
+      page.request.partialCommit = undefined;
+      this.post(page, { type: 'committed', id: page.request.token });
     }
   }
 
@@ -261,6 +344,8 @@ export class IdeaDiffPanel implements vscode.Disposable {
         language: languageForFile(request.info.filePath), filePath: request.info.filePath,
         leftLabel: revisionLabel(request.info.leftUri), rightLabel: revisionLabel(request.info.rightUri),
         index: request.info.index, total: request.info.total, settings: settingsFor(request),
+        canCommit: Boolean(request.partialCommit),
+        commitSelection: request.partialCommit?.selection,
       };
       this.sendContent(page);
     } catch (error) {

@@ -36,7 +36,19 @@ export function activateGitJetLog(context: vscode.ExtensionContext): void {
   context.subscriptions.push(diffNavigator);
   GitLogPanel.bindNavigator(diffNavigator);
   GitLogPanel.bindContentProvider(contentProvider);
-  const ideaDiff = new IdeaDiffPanel(context.extensionUri, diffNavigator, output, contentProvider);
+  let refreshCommitView: ((repoRoot: string) => void) | undefined;
+  let commitView: GitCommitViewProvider | undefined;
+  const ideaDiff = new IdeaDiffPanel(
+    context.extensionUri,
+    diffNavigator,
+    output,
+    contentProvider,
+    (repoRoot) => {
+      refreshCommitView?.(repoRoot);
+      GitLogPanel.refreshIfOpen(repoRoot);
+    },
+    (update) => commitView?.applyDiffSelection(update),
+  );
   GitLogPanel.bindIdeaDiff(ideaDiff);
   context.subscriptions.push(ideaDiff);
 
@@ -96,7 +108,7 @@ export function activateGitJetLog(context: vscode.ExtensionContext): void {
   };
 
   // 左侧活动栏「Git Commit」视图：复刻 IntelliJ IDEA Commit 工具窗口，点图标直接展示
-  const commitView = new GitCommitViewProvider(
+  commitView = new GitCommitViewProvider(
     context.extensionUri,
     contentProvider,
     output,
@@ -104,8 +116,10 @@ export function activateGitJetLog(context: vscode.ExtensionContext): void {
     undefined,
     diffNavigator,
     ideaDiff,
+    context.workspaceState,
   );
   GitLogPanel.bindCommitViewRefresh((repoRoot) => commitView.refreshIfVisible(repoRoot));
+  refreshCommitView = (repoRoot) => commitView.refreshIfVisible(repoRoot);
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(GitCommitViewProvider.viewId, commitView, {
       webviewOptions: { retainContextWhenHidden: false },

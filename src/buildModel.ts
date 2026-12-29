@@ -6,7 +6,7 @@ import { parse as parseToml } from "smol-toml";
 import { isPathWithin, Kind, PackageManager, splitArgs } from "./model";
 import { ProcessPlan, toolchainEnv } from "./launchPlan";
 
-export type BuildKind = "maven" | "gradle" | "go" | "rust" | "npm" | "python";
+export type BuildKind = "maven" | "gradle" | "go" | "rust" | "npm" | "python" | "dotnet";
 
 export type BuildTaskRole = "compile" | "sync" | "test" | "clean" | "package" | "lifecycle" | "script";
 
@@ -80,6 +80,8 @@ export const SKIP_DIRS = new Set([
   ".gradle",
   ".mvn",
   ".pytest_cache",
+  "bin",
+  "obj",
 ]);
 
 export function shouldSkipBuildPath(filePath: string): boolean {
@@ -709,6 +711,125 @@ export function parsePythonBuild(
   };
 }
 
+const DOTNET_PROJECT_RE = /\.(?:csproj|fsproj|vbproj)$/i;
+const DOTNET_SOLUTION_RE = /\.(?:sln|slnx)$/i;
+const DOTNET_CMD = process.platform === "win32" ? "dotnet.exe" : "dotnet";
+
+function dotnetLifecycles(target: string): BuildTask[] {
+  return [
+    { id: "restore", label: "dotnet restore", description: "还原 NuGet 依赖", role: "sync", command: DOTNET_CMD, args: ["restore", target] },
+    { id: "compile", label: "dotnet build", description: "编译 .NET 项目", role: "compile", command: DOTNET_CMD, args: ["build", target] },
+    { id: "test", label: "dotnet test", description: "运行 .NET 测试", role: "test", command: DOTNET_CMD, args: ["test", target] },
+    { id: "publish", label: "dotnet publish", description: "发布 Release 产物", role: "package", command: DOTNET_CMD, args: ["publish", target, "-c", "Release"] },
+    { id: "clean", label: "dotnet clean", description: "清理构建输出", role: "clean", command: DOTNET_CMD, args: ["clean", target] },
+  ];
+}
+
+/** 解析 .csproj / .fsproj / .vbproj，提取目标框架、NuGet 与项目引用以及常用 dotnet 任务。 */
+export function parseDotnetProject(xml: string, file: string, root: string): BuildProject {
+  const dir = path.dirname(file);
+  const relativeDir = path.relative(root, dir) || ".";
+  const fallbackName = path.basename(file, path.extname(file));
+  let projectNode: any = {};
+  try {
+    const doc = xmlParser.parse(xml);
+    projectNode = doc.Project || doc.project || {};
+  } catch {
+    /* fallback to file name */
+  }
+
+  const props = new Map<string, string>();
+  for (const group of list(projectNode.PropertyGroup)) {
+    if (!group || typeof group !== "object") continue;
+    for (const [key, value] of Object.entries(group)) {
+      if (key.startsWith("@_")) continue;
+      const text = xmlText(value);
+      if (text && !props.has(key.toLowerCase())) props.set(key.toLowerCase(), text);
+    }
+  }
+  const prop = (...names: string[]): string | undefined => {
+    for (const name of names) {
+      const value = props.get(name.toLowerCase());
+      if (value) return value;
+    }
+    return undefined;
+  };
+
+  const name = prop("AssemblyName") || fallbackName;
+  const version = prop("Version") || prop("TargetFramework") || prop("TargetFrameworks");
+  const dependencies: BuildDependency[] = [];
+  const seen = new Set<string>();
+  const addDep = (dep: BuildDependency): void => {
+    const key = `${dep.scope || ""}:${dep.name}:${dep.version || ""}`;
+    if (!dep.name || seen.has(key)) return;
+    seen.add(key);
+    dependencies.push(dep);
+  };
+
+  for (const group of list(projectNode.ItemGroup)) {
+    if (!group || typeof group !== "object") continue;
+    for (const raw of list(group.PackageReference)) {
+      const include = xmlText(raw?.["@_Include"]) || xmlText(raw?.["@_Update"]);
+      if (!include || include.includes("$(")) continue;
+      const depVersion = xmlText(raw?.["@_Version"]) || xmlText(raw?.Version) || xmlText(raw?.VersionOverride) || undefined;
+      addDep({ name: include, version: depVersion, scope: "nuget" });
+    }
+    for (const raw of list(group.ProjectReference)) {
+      const include = xmlText(raw?.["@_Include"]);
+      if (!include) continue;
+      addDep({ name: include.replace(/\\/g, "/"), scope: "project" });
+    }
+  }
+
+  const target = path.basename(file);
+  return {
+    id: `dotnet:${path.resolve(file)}`,
+    name,
+    kind: "dotnet",
+    root,
+    dir,
+    file,
+    relativeDir,
+    version: version || undefined,
+    lifecycles: dotnetLifecycles(target),
+    plugins: [],
+    dependencies,
+  };
+}
+
+/** 解析 .sln / .slnx 解决方案文件，列出解决方案下的项目并生成 dotnet 构建任务。 */
+export function parseDotnetSolution(text: string, file: string, root: string): BuildProject {
+  const dir = path.dirname(file);
+  const relativeDir = path.relative(root, dir) || ".";
+  const name = path.basename(file, path.extname(file));
+  const dependencies: BuildDependency[] = [];
+  const seen = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^Project\([^)]*\)\s*=\s*"([^"]+)"\s*,\s*"([^"]+)"/.exec(line);
+    if (!match) continue;
+    const projName = match[1].trim();
+    const projPath = match[2].replace(/\\/g, "/");
+    if (!DOTNET_PROJECT_RE.test(projPath)) continue;
+    if (seen.has(projPath)) continue;
+    seen.add(projPath);
+    dependencies.push({ name: projName, scope: "project" });
+  }
+  const target = path.basename(file);
+  return {
+    id: `dotnet:${path.resolve(file)}`,
+    name,
+    kind: "dotnet",
+    root,
+    dir,
+    file,
+    relativeDir,
+    isRoot: true,
+    lifecycles: dotnetLifecycles(target),
+    plugins: [],
+    dependencies,
+  };
+}
+
 const MAX_BUILD_PROJECTS = 300;
 const BUILD_SCAN_CONCURRENCY = 16;
 
@@ -818,6 +939,27 @@ export async function discoverBuildProjects(roots: string[], maxDepth = 4): Prom
       );
     }
 
+    // .NET：解决方案与项目文件；每个项目文件单独成块，解决方案作为根模块汇总
+    const dotnetFiles = entries
+      .filter((e) => e.isFile() && (DOTNET_SOLUTION_RE.test(e.name) || DOTNET_PROJECT_RE.test(e.name)))
+      .map((e) => e.name)
+      .sort((a, b) => {
+        const aSln = DOTNET_SOLUTION_RE.test(a) ? 0 : 1;
+        const bSln = DOTNET_SOLUTION_RE.test(b) ? 0 : 1;
+        return aSln - bSln || a.localeCompare(b);
+      });
+    for (const name of dotnetFiles) {
+      if (out.length >= MAX_BUILD_PROJECTS) break;
+      const file = path.join(dir, name);
+      const text = await fs.readFile(file, "utf8").catch(() => "");
+      if (!text) continue;
+      out.push(
+        DOTNET_SOLUTION_RE.test(name)
+          ? parseDotnetSolution(text, file, root)
+          : parseDotnetProject(text, file, root),
+      );
+    }
+
     const hadManifest =
       fileNames.has("pom.xml") ||
       Boolean(gradleName) ||
@@ -883,10 +1025,12 @@ const CUSTOM_COMMAND_PREFIXES = new Set([
   "npm", "npm.cmd", "pnpm", "pnpm.cmd", "yarn", "yarn.cmd", "bun", "bun.exe",
   "python", "python.exe", "python3", "python3.exe",
   "pip", "pip.exe", "pip3", "pip3.exe", "uv", "uv.exe", "poetry", "poetry.exe",
+  "dotnet", "dotnet.exe",
 ]);
 
 export function buildKindToRunKind(kind: BuildKind): Kind {
   if (kind === "maven" || kind === "gradle") return "java";
+  if (kind === "dotnet") return "shell";
   return kind;
 }
 
@@ -958,7 +1102,9 @@ export function buildCustomCommandPlan(
             ? "cargo"
             : project.kind === "npm"
               ? pmBinary(project.packageManager || "npm")
-              : "python3";
+              : project.kind === "dotnet"
+                ? DOTNET_CMD
+                : "python3";
 
   const firstToken = tokens[0];
   const firstLower = path.basename(firstToken).toLowerCase();

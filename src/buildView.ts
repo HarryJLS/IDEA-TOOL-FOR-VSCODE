@@ -276,6 +276,7 @@ body {
 .proj.k-rust .proj-head { border-left-color: #ce422b; }
 .proj.k-npm .proj-head { border-left-color: #cb3837; }
 .proj.k-python .proj-head { border-left-color: #3776ab; }
+.proj.k-dotnet .proj-head { border-left-color: #512bd4; }
 
 .chev {
   width: 14px;
@@ -315,6 +316,7 @@ body {
 .lm-yarn { background: #2c8ebb; color: #fff; }
 .lm-bun { background: #f472b6; color: #1b1b1b; }
 .lm-python { background: linear-gradient(135deg, #3776ab 55%, #ffd343 55%); color: #fff; text-shadow: 0 1px 1px rgba(0,0,0,0.45); }
+.lm-dotnet { background: #512bd4; color: #fff; }
 
 .proj-title {
   flex: 1;
@@ -527,7 +529,7 @@ body {
     <button id="btnSkipTests" class="tbtn" title="切换跳过测试模式 (Maven -DskipTests / Gradle -x test)">
       <svg viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.3"/><path d="M4.2 4.2 11.8 11.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
     </button>
-    <button id="btnCustom" class="tbtn" title="执行自定义构建命令 (mvn / gradle / go / cargo / npm / pip)">
+    <button id="btnCustom" class="tbtn" title="执行自定义构建命令 (mvn / gradle / go / cargo / npm / pip / dotnet)">
       <svg viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="10" rx="1.8" stroke="currentColor" stroke-width="1.3"/><path d="m4.8 6.3 2 1.7-2 1.7M8.2 9.7h2.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </button>
     <button id="btnStop" class="tbtn red" title="停止正在执行的构建任务" disabled>

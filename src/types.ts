@@ -180,6 +180,50 @@ export interface CommitRepoSummary {
 /** Commit 视图双击文件的默认行为 */
 export type CommitDoubleClickAction = 'diff' | 'source';
 
+/** 提交所选更改的范围：整块、按行，或两者混合。 */
+export type CommitSelectionScope = 'block' | 'lines' | 'mixed';
+
+/** 文件在 Commit 视图 / IDEA 对比页中的勾选状态。 */
+export type CommitCheckState = 'checked' | 'partial' | 'unchecked';
+
+/** 按变更块序列化的对比页勾选：null 表示整块包含；数组为仅包含的修改后行号（空数组表示整块排除）。 */
+export type SerializedChangeSelection = number[] | null;
+
+/** 单文件勾选摘要，用于 Commit 视图显示部分勾选状态。 */
+export interface CommitSelectionSummary {
+  /** 至少包含一个变更的变更块数量 */
+  blocks: number;
+  /** 仅按行包含的修改后行数（整块包含的块不计入） */
+  lines: number;
+  scope: CommitSelectionScope | 'none';
+}
+
+/** 仅在存在按块 / 按行部分选择时缓存的内容，供 Commit 按钮按所选内容提交。 */
+export interface CommitPartialRecord {
+  selections: SerializedChangeSelection[];
+  summary: CommitSelectionSummary;
+  /** 仅应用所选代码块 / 行后的完整文件文本 */
+  text: string;
+}
+
+/** 对比页初始化或外部同步时的单文件勾选状态。 */
+export interface DiffCommitSelectionState {
+  state: CommitCheckState;
+  selections?: SerializedChangeSelection[];
+}
+
+/** 对比页 → Commit 视图的选择状态更新。 */
+export interface DiffCommitSelectionUpdate {
+  repoRoot: string;
+  filePath: string;
+  unversioned: boolean;
+  state: CommitCheckState;
+  selections?: SerializedChangeSelection[];
+  summary?: CommitSelectionSummary;
+  /** 仅 partial 时携带：按所选内容构造的完整文件文本 */
+  text?: string;
+}
+
 /** Commit 视图持久化在扩展侧的轻状态（切换侧边栏不丢输入和勾选） */
 export interface CommitViewPersistedState {
   message: string;
@@ -206,11 +250,14 @@ export type CommitToWebview =
       changes: WorkingFileChange[];
       lastCommit: LastCommitInfo | null;
       persisted: CommitViewPersistedState;
+      /** 当前仓库中存在按代码块 / 按行部分勾选的文件摘要 */
+      partial: Record<string, CommitSelectionSummary>;
     }
   | { type: 'history'; items: CommitHistoryItem[] }
   | { type: 'busy'; busy: boolean; label?: string }
   | { type: 'commitResult'; ok: boolean; hash?: string; pushed?: boolean; message: string; clearMessage?: boolean }
   | { type: 'selectFile'; file: string }
+  | { type: 'fileSelection'; file: string; state: CommitCheckState; summary?: CommitSelectionSummary }
   | { type: 'notice'; kind: 'info' | 'warning' | 'error'; text: string };
 
 /** Commit Webview → 扩展的消息 */
@@ -219,6 +266,7 @@ export type CommitFromWebview =
   | { type: 'refresh' }
   | { type: 'selectRepo'; root: string }
   | { type: 'syncState'; state: CommitViewPersistedState }
+  | { type: 'setFileSelection'; paths: string[]; included: boolean }
   | { type: 'openDiff'; file: string; oldPath?: string; status: WorkingChangeStatus; unversioned: boolean }
   | { type: 'openSource'; file: string }
   | { type: 'commit'; paths: string[]; message: string; options: CommitOptions }
