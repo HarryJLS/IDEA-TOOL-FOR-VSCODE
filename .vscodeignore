@@ -2,6 +2,7 @@ node_modules/**
 src/**
 test/**
 tests/**
+scripts/**
 .vscode/**
 .github/**
 docs/**

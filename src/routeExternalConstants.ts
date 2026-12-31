@@ -37,6 +37,14 @@ export interface ExternalConstantResolverOptions {
   concurrency?: number;
   /** 用户主目录，测试用；默认 `os.homedir()`。 */
   homeDir?: string;
+  /** 诊断/测试钩子：每实际打开一个 jar 回调一次，用于统计扫描范围。 */
+  onScanJar?: (jar: string) => void;
+  /** 类索引缓存文件；提供后扫描结果（含「已确认不存在」的类）会持久化，跨会话复用。 */
+  cacheFile?: string;
+  /** 持久化缓存有效期（毫秒），默认 24 小时。 */
+  persistedTtlMs?: number;
+  /** 缓存键附加盐（如 pom 依赖声明摘要）：变化时内存与磁盘索引一并失效。 */
+  cacheSalt?: string;
 }
 
 interface JarHit {
@@ -50,11 +58,23 @@ const IDENTIFIER_CHAIN_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
 const DEFAULT_SCAN_BUDGET_MS = 4000;
 const DEFAULT_CACHE_TTL_MS = 10 * 60 * 1000;
 const DEFAULT_MAX_JARS = 40_000;
-const DEFAULT_CONCURRENCY = 8;
+const DEFAULT_CONCURRENCY = 16;
 /** 同一个类命中多个 jar 时最多尝试的 jar 数量。 */
 const MAX_JAR_ATTEMPTS = 3;
 /** 上次扫描因超时未完成时，距离下次重试的最小间隔。 */
 const INCOMPLETE_SCAN_RETRY_MS = 30_000;
+/** 持久化索引结构版本，结构变化时旧缓存自动失效。 */
+const PERSISTED_INDEX_VERSION = 1;
+const DEFAULT_PERSISTED_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface PersistedIndex {
+  version: number;
+  rootsKey: string;
+  scannedAt: number;
+  index: Record<string, JarHit[]>;
+  /** 已确认扫描过的类名（含确认不存在的），避免对找不到的常量反复全量扫描。 */
+  coveredNames: string[];
+}
 const JAR_NAME_RE = /\.jar$/i;
 const SKIPPED_JAR_SUFFIXES = ["-sources.jar", "-javadoc.jar", "-tests.jar"];
 
@@ -235,6 +255,21 @@ export function collectPreferredVersions(poms: readonly ParsedMavenPom[]): Map<s
   return preferred;
 }
 
+/** 汇总 pom 中声明的依赖（含 groupId / version），用于直接定位 jar；按 groupId+artifactId+version 去重。 */
+export function collectPreferredDependencies(poms: readonly ParsedMavenPom[]): MavenDependency[] {
+  const seen = new Set<string>();
+  const dependencies: MavenDependency[] = [];
+  for (const pom of poms) {
+    for (const dependency of pom.dependencies) {
+      const key = `${dependency.groupId ?? ""}:${dependency.artifactId}:${dependency.version ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      dependencies.push(dependency);
+    }
+  }
+  return dependencies;
+}
+
 /** 自然序比较版本号，`1.0.110` > `1.0.9`。 */
 export function compareVersions(a: string, b: string): number {
   const tokenize = (value: string): Array<string | number> =>
@@ -369,6 +404,8 @@ function cacheKeyFor(ref: string, request: ConstantReferenceRequest): string {
 export class ExternalConstantResolver {
   private readonly options: ExternalConstantResolverOptions;
   private preferredVersions = new Map<string, string>();
+  /** pom 声明的依赖（含 groupId / version），用于优先直接定位 jar。 */
+  private preferredDependencies: MavenDependency[] = [];
   private rootsKey = "";
   private scannedAt = 0;
   private scanCompleted = false;
@@ -380,6 +417,8 @@ export class ExternalConstantResolver {
   /** 只缓存解析成功的引用：未找到的引用不缓存，补扫后仍有机会命中。 */
   private refCache = new Map<string, { at: number; value: string }>();
   private indexPromise: { promise: Promise<void>; wanted: Set<string> } | undefined;
+  /** invalidate 之后不再读取磁盘缓存，避免异步删除缓存文件时出现竞态。 */
+  private persistedDisabled = false;
 
   constructor(options: ExternalConstantResolverOptions = {}) {
     this.options = options;
@@ -388,6 +427,66 @@ export class ExternalConstantResolver {
   /** pom 中声明的依赖版本，命中同名 artifact 时优先使用。 */
   setPreferredVersions(preferred: ReadonlyMap<string, string>): void {
     this.preferredVersions = new Map(preferred);
+  }
+
+  /** pom 中声明的依赖：既用于挑选版本，也用于直接定位 jar，避免全量扫描仓库。 */
+  setPreferredDependencies(dependencies: readonly MavenDependency[]): void {
+    this.preferredDependencies = [...dependencies];
+    const versions = new Map<string, string>();
+    for (const dependency of dependencies) {
+      if (dependency.version && !versions.has(dependency.artifactId)) {
+        versions.set(dependency.artifactId, dependency.version);
+      }
+    }
+    this.preferredVersions = versions;
+  }
+
+  /** Maven 布局下声明依赖的 jar 精确路径：`<root>/<groupId>/<artifactId>/<version>/<artifactId>-<version>.jar`。 */
+  private declaredJarFiles(root: string): string[] {
+    const files: string[] = [];
+    for (const dependency of this.preferredDependencies) {
+      if (!dependency.groupId || !dependency.version) continue;
+      const directory = path.join(
+        root,
+        ...dependency.groupId.split("."),
+        dependency.artifactId,
+        dependency.version,
+      );
+      files.push(path.join(directory, `${dependency.artifactId}-${dependency.version}.jar`));
+    }
+    return files;
+  }
+
+  /** 声明依赖的目录：兼容 Gradle 布局与未声明版本（依赖版本由父 pom 管理）的情况。 */
+  private declaredDirectories(root: string): string[] {
+    const directories: string[] = [];
+    for (const dependency of this.preferredDependencies) {
+      if (!dependency.groupId) continue;
+      const directory = path.join(root, ...dependency.groupId.split("."), dependency.artifactId);
+      if (!directories.includes(directory)) directories.push(directory);
+    }
+    return directories;
+  }
+
+  /**
+   * 按类包名前缀推导仓库子目录：Maven 仓库里 jar 基本都放在与包名同前缀的 groupId 目录下，
+   * 先扫 `<root>/<前两段>`（如 `com/zhongan`）再退到 `<root>/<第一段>`，可跳过绝大部分无关 jar。
+   */
+  private packagePrefixDirectories(root: string, wanted: ReadonlySet<string>): string[] {
+    const twoSegments: string[] = [];
+    const oneSegment: string[] = [];
+    for (const internalName of wanted) {
+      const packageSegments = internalName.split("/").slice(0, -1);
+      if (packageSegments.length >= 2) {
+        const directory = path.join(root, packageSegments[0], packageSegments[1]);
+        if (!twoSegments.includes(directory)) twoSegments.push(directory);
+      }
+      if (packageSegments.length >= 1) {
+        const directory = path.join(root, packageSegments[0]);
+        if (!oneSegment.includes(directory)) oneSegment.push(directory);
+      }
+    }
+    return [...twoSegments, ...oneSegment.filter((directory) => !twoSegments.includes(directory))];
   }
 
   /** 清空缓存，配置或仓库变化后重新扫描。 */
@@ -399,6 +498,56 @@ export class ExternalConstantResolver {
     this.classFields.clear();
     this.refCache.clear();
     this.indexPromise = undefined;
+    const cacheFile = this.options.cacheFile;
+    if (cacheFile) {
+      // 手动刷新时磁盘缓存一并作废，保证下一次解析重新扫描仓库
+      this.persistedDisabled = true;
+      void fsp.rm(cacheFile, { force: true }).catch(() => undefined);
+    }
+  }
+
+  /** 读取磁盘缓存：仓库未变且未过期时直接复用，免去重新扫描整个仓库。 */
+  private async loadPersistedIndex(rootsKey: string, now: number): Promise<boolean> {
+    const cacheFile = this.options.cacheFile;
+    if (!cacheFile || this.persistedDisabled) return false;
+    try {
+      const raw = await fsp.readFile(cacheFile, "utf8");
+      const parsed = JSON.parse(raw) as PersistedIndex;
+      if (parsed?.version !== PERSISTED_INDEX_VERSION || parsed.rootsKey !== rootsKey) return false;
+      const ttl = this.options.persistedTtlMs ?? DEFAULT_PERSISTED_TTL_MS;
+      if (!(now - parsed.scannedAt < ttl)) return false;
+      this.classIndex = new Map(Object.entries(parsed.index ?? {}));
+      this.coveredNames = new Set(parsed.coveredNames ?? []);
+      this.scannedAt = parsed.scannedAt;
+      this.scanCompleted = true;
+      this.rootsKey = rootsKey;
+      return true;
+    } catch {
+      // 缓存缺失或损坏：按无缓存处理
+      return false;
+    }
+  }
+
+  /** 扫描完成后把索引写回磁盘；失败不影响本次解析结果。 */
+  private async savePersistedIndex(): Promise<void> {
+    const cacheFile = this.options.cacheFile;
+    // 扫描未完成（超时）时结果不可信，不写缓存
+    if (!cacheFile || !this.scanCompleted) return;
+    try {
+      await fsp.mkdir(path.dirname(cacheFile), { recursive: true });
+      const payload: PersistedIndex = {
+        version: PERSISTED_INDEX_VERSION,
+        rootsKey: this.rootsKey,
+        scannedAt: this.scannedAt,
+        index: Object.fromEntries(this.classIndex),
+        coveredNames: [...this.coveredNames],
+      };
+      const temporary = `${cacheFile}.tmp`;
+      await fsp.writeFile(temporary, JSON.stringify(payload));
+      await fsp.rename(temporary, cacheFile);
+    } catch {
+      // 缓存写入失败不影响解析结果
+    }
   }
 
   /** 解析一批常量引用，返回「引用（含限定名与后缀形式）-> 常量值」。 */
@@ -572,26 +721,37 @@ export class ExternalConstantResolver {
     }
   }
 
-  /** 实际执行仓库扫描并填充类索引。 */
+  /** 实际执行仓库扫描并填充类索引：内存索引 -> 磁盘缓存 -> 全量扫描。 */
   private async scanClassIndex(
     requestTargets: readonly (readonly ClassFieldTarget[])[],
     wanted: ReadonlySet<string>,
   ): Promise<void> {
     const ttl = this.options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
     const roots = await discoverJarRepositories(this.options);
-    const rootsKey = roots.join(path.delimiter);
+    const rootsKey = `${roots.join(path.delimiter)}|${this.options.cacheSalt ?? ""}`;
     const now = Date.now();
-    const stale = this.scannedAt === 0 || this.rootsKey !== rootsKey || now - this.scannedAt >= ttl;
-    // 上次扫描超时（仓库过大）时至少隔 30 秒再重试，避免每次解析都重新扫描
-    const retryIncomplete = !stale && !this.scanCompleted && now - this.scannedAt >= INCOMPLETE_SCAN_RETRY_MS;
 
-    if (!stale && !retryIncomplete) {
+    /** 索引仍然有效时只补扫之前没查过的类，沿用已有命中。 */
+    const topUp = async (): Promise<void> => {
       const missing = [...wanted].filter((name) => !this.coveredNames.has(name));
       if (!missing.length) return;
-      // 索引仍在有效期内：只补扫之前没查过的类，沿用已有命中
       await this.scanRoots(roots, new Set(missing), (index) =>
         missing.every((name) => this.hasHit(index, name)),
       );
+      await this.savePersistedIndex();
+    };
+
+    const inMemoryValid =
+      this.scannedAt > 0 && this.rootsKey === rootsKey && now - this.scannedAt < ttl;
+    if (inMemoryValid) {
+      // 上次扫描超时（仓库过大）时至少隔 30 秒再整体重试，避免每次解析都重新扫描
+      if (this.scanCompleted || now - this.scannedAt < INCOMPLETE_SCAN_RETRY_MS) {
+        await topUp();
+        return;
+      }
+    } else if (await this.loadPersistedIndex(rootsKey, now)) {
+      // 新会话：复用上次落盘的索引，只补扫缓存里没覆盖的类
+      await topUp();
       return;
     }
 
@@ -614,6 +774,7 @@ export class ExternalConstantResolver {
       true,
     );
     this.scannedAt = Date.now();
+    await this.savePersistedIndex();
   }
 
   /** 命中判定：有 jar 包含该类，且（声明了 pom 版本时）命中了声明的版本。 */
@@ -627,8 +788,9 @@ export class ExternalConstantResolver {
   }
 
   /**
-   * 按仓库优先级扫描 jar 的中央目录，只记录包含目标类的 jar。
-   * 命中先累积在副本上，扫描结束后一次性替换索引，避免并发解析读到半成品。
+   * 分阶段扫描 jar 的中央目录，只记录包含目标类的 jar：
+   * 显式 jar -> pom 声明依赖 -> 包名前缀目录 -> 全量兜底。
+   * 命中满足条件后立即停止，只有真的找不到时才付出遍历整个仓库的代价。
    */
   private async scanRoots(
     roots: readonly string[],
@@ -639,33 +801,40 @@ export class ExternalConstantResolver {
     const maxJars = this.options.maxJars ?? DEFAULT_MAX_JARS;
     const budget = this.options.scanBudgetMs ?? DEFAULT_SCAN_BUDGET_MS;
     const deadline = Date.now() + budget;
+    // 命中先累积在副本上，扫描结束后一次性替换索引，避免并发解析读到半成品
     const nextIndex = reset ? new Map<string, JarHit[]>() : new Map(this.classIndex);
     const entryNames = new Set([...wanted].map((name) => `${name}.class`));
+    const scannedJars = new Set<string>();
     let scanned = 0;
     let timedOut = false;
 
-    for (const root of roots) {
+    /** 预算或 jar 数量用尽时返回 true，并标记本次扫描未完成。 */
+    const exhausted = (): boolean => {
       if (Date.now() > deadline || scanned >= maxJars) {
         timedOut = true;
-        break;
+        return true;
       }
-      // 按仓库优先级逐个扫描：显式配置的仓库里已经命中时不必再扫整个本地仓库
-      const jars = await collectJarFiles([root], maxJars - scanned);
-      scanned += jars.length;
+      return false;
+    };
+
+    /** 并发打开一批 jar 的中央目录，记录包含目标类的 jar。 */
+    const scanJars = async (jars: readonly string[]): Promise<void> => {
+      const pending = jars.filter((jar) => !scannedJars.has(jar));
       let cursor = 0;
-      const concurrency = Math.max(1, Math.min(this.options.concurrency ?? DEFAULT_CONCURRENCY, jars.length));
+      const concurrency = Math.max(1, Math.min(this.options.concurrency ?? DEFAULT_CONCURRENCY, pending.length));
       const worker = async (): Promise<void> => {
-        while (cursor < jars.length) {
-          if (Date.now() > deadline) {
-            timedOut = true;
-            return;
-          }
-          const jar = jars[cursor++];
+        while (cursor < pending.length) {
+          if (exhausted()) return;
+          const jar = pending[cursor++];
+          scannedJars.add(jar);
+          scanned++;
+          this.options.onScanJar?.(jar);
           const names = await this.listJarEntryNames(jar, entryNames);
           if (!names) continue;
           const { artifactId, version } = parseJarCoordinates(jar);
           let mtime = 0;
           try {
+            // 只有命中时才需要 mtime（同版本排序兜底），避免为每个 jar 额外 stat
             mtime = (await fsp.stat(jar)).mtimeMs;
           } catch {
             // 统计失败不影响命中结果，仅用于同版本排序
@@ -678,11 +847,62 @@ export class ExternalConstantResolver {
           }
         }
       };
+      if (pending.length) await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    };
 
-      // 并发扫描 jar 的中央目录，只记录包含目标类的 jar
-      await Promise.all(Array.from({ length: concurrency }, () => worker()));
-      if (satisfied(nextIndex)) break;
+    /** 逐个目录扫描；命中满足条件或预算用尽时返回 true。 */
+    const scanDirectories = async (directories: readonly string[]): Promise<boolean> => {
+      for (const directory of directories) {
+        if (exhausted()) return true;
+        const jars = await collectJarFiles([directory], Math.max(0, maxJars - scanned));
+        await scanJars(jars);
+        if (satisfied(nextIndex)) return true;
+      }
+      return false;
+    };
+
+    const fileRoots: string[] = [];
+    const directoryRoots: string[] = [];
+    for (const root of roots) {
+      try {
+        // 区分单个 jar 与仓库目录，单个 jar 直接打开即可
+        const stats = await fsp.stat(root);
+        (stats.isFile() ? fileRoots : directoryRoots).push(root);
+      } catch {
+        // 不存在的根直接忽略
+      }
     }
+
+    // 阶段 0：显式配置的单个 jar
+    await scanJars(fileRoots);
+    let done = satisfied(nextIndex);
+
+    // 阶段 1：pom 声明依赖的精确 jar 路径（Maven 布局）
+    if (!done && !timedOut) {
+      const declaredFiles: string[] = [];
+      for (const root of directoryRoots) declaredFiles.push(...this.declaredJarFiles(root));
+      await scanJars(declaredFiles);
+      done = satisfied(nextIndex);
+    }
+
+    // 阶段 2：pom 声明依赖的目录（兼容 Gradle 布局与未声明版本的依赖）
+    if (!done && !timedOut) {
+      const declaredDirectories: string[] = [];
+      for (const root of directoryRoots) declaredDirectories.push(...this.declaredDirectories(root));
+      done = await scanDirectories(declaredDirectories);
+    }
+
+    // 阶段 3：按包名前缀（通常是 groupId 根）缩小范围
+    if (!done && !timedOut) {
+      const prefixDirectories: string[] = [];
+      for (const root of directoryRoots) {
+        prefixDirectories.push(...this.packagePrefixDirectories(root, wanted));
+      }
+      done = await scanDirectories(prefixDirectories);
+    }
+
+    // 阶段 4：全量兜底（类不在常规 groupId 目录下时才遍历整个仓库）
+    if (!done && !timedOut) await scanDirectories(directoryRoots);
 
     this.classIndex = nextIndex;
     this.coveredNames = reset ? new Set(wanted) : new Set([...this.coveredNames, ...wanted]);

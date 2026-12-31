@@ -274,7 +274,7 @@ export function registerRouteCodeLens(context: vscode.ExtensionContext): void {
     const openDocs = buildOpenDocsMap();
     const readFile = makeReader(openDocs);
     // jar 依赖中的常量由外部提供者兜底，未启用时保持原有行为
-    const external = createRouteExternalConstantsProvider();
+    const external = createRouteExternalConstantsProvider(context);
 
     const task = (async () => {
       try {
@@ -410,7 +410,7 @@ export function registerRouteCodeLens(context: vscode.ExtensionContext): void {
    */
   const scheduleExternalResolution = (fsPath: string, analysis: FileRouteAnalysis): void => {
     if (singleFileExternal.has(fsPath) || externalPending.has(fsPath)) return;
-    const provider = createRouteExternalConstantsProvider();
+    const provider = createRouteExternalConstantsProvider(context);
     if (!provider) return;
     externalPending.add(fsPath);
     void (async () => {

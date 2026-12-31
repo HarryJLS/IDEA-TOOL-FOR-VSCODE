@@ -142,7 +142,7 @@ export function registerRouteSearch(context: vscode.ExtensionContext): void {
         const openDocs = buildOpenDocsMap();
         const readFile = readFileWithOpenDocs(openDocs);
         // jar 依赖中的常量由外部提供者兜底，未启用时保持原有行为
-        const external = createRouteExternalConstantsProvider();
+        const external = createRouteExternalConstantsProvider(context);
         const next = incremental
           ? await index.refreshFiles(pendingChanges, readFile, current.token, external)
           : await index.scan({

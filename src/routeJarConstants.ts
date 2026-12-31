@@ -20,6 +20,8 @@ const CLASS_FILE_MAGIC = 0xcafebabe;
 
 /** EOCD 注释最长 64KB，再留出 zip64 定位器与记录头的余量。 */
 const MAX_TAIL_BYTES = 65_557 + 128;
+/** 绝大多数 jar 的 EOCD 注释为空，先只读尾部 8KB 探测即可定位，找不到再退回完整尾部。 */
+const TAIL_PROBE_BYTES = 8 * 1024;
 /** 中央目录与单个条目的大小上限，避免异常 jar 触发超大内存分配。 */
 const MAX_CENTRAL_DIRECTORY_BYTES = 64 * 1024 * 1024;
 const MAX_ENTRY_BYTES = 16 * 1024 * 1024;
@@ -152,10 +154,16 @@ function parseCentralDirectory(directory: Buffer): Map<string, ZipEntry> {
 /** 列出 zip（jar）中的全部条目；文件损坏或格式不支持时返回 undefined。 */
 export async function listZipEntries(source: ByteSource): Promise<Map<string, ZipEntry> | undefined> {
   if (source.size < 22) return undefined;
-  const tailLength = Math.min(source.size, MAX_TAIL_BYTES);
   // 只读取文件尾部定位 EOCD，避免为了找类把整个 jar 读进内存
-  const tail = await source.read(source.size - tailLength, tailLength);
-  const eocdIndex = findLastSignature(tail, EOCD_SIGNATURE);
+  let tailLength = Math.min(source.size, TAIL_PROBE_BYTES);
+  let tail = await source.read(source.size - tailLength, tailLength);
+  let eocdIndex = findLastSignature(tail, EOCD_SIGNATURE);
+  if (eocdIndex < 0 && tailLength < Math.min(source.size, MAX_TAIL_BYTES)) {
+    // 带长注释的 jar：退回完整尾部再找一次
+    tailLength = Math.min(source.size, MAX_TAIL_BYTES);
+    tail = await source.read(source.size - tailLength, tailLength);
+    eocdIndex = findLastSignature(tail, EOCD_SIGNATURE);
+  }
   if (eocdIndex < 0) return undefined;
 
   let totalEntries = tail.readUInt16LE(eocdIndex + 10);
@@ -177,8 +185,13 @@ export async function listZipEntries(source: ByteSource): Promise<Map<string, Zi
     return undefined;
   }
 
-  // 读取中央目录并解析出条目表
-  const directory = await source.read(directoryOffset, directorySize);
+  // 中央目录已经完全落在尾部缓冲里时直接解析，避免对同一个区域重复读盘
+  const tailStart = source.size - tailLength;
+  const directoryStartInTail = directoryOffset - tailStart;
+  const directory =
+    directoryStartInTail >= 0 && directoryStartInTail + directorySize <= tail.length
+      ? tail.subarray(directoryStartInTail, directoryStartInTail + directorySize)
+      : await source.read(directoryOffset, directorySize);
   const entries = parseCentralDirectory(directory);
   return entries.size ? entries : undefined;
 }

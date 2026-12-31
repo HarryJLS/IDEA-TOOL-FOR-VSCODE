@@ -117,8 +117,11 @@ export interface JarEntryFixture {
   deflate?: boolean;
 }
 
-/** 构造最小 jar（zip）：支持 stored 与 deflate 两种条目。 */
-export function buildJar(entries: readonly JarEntryFixture[]): Buffer {
+/** 构造最小 jar（zip）：支持 stored 与 deflate 两种条目，可选 EOCD 注释。 */
+export function buildJar(
+  entries: readonly JarEntryFixture[],
+  options: { comment?: string } = {},
+): Buffer {
   const chunks: Buffer[] = [];
   const central: Buffer[] = [];
   let offset = 0;
@@ -163,11 +166,13 @@ export function buildJar(entries: readonly JarEntryFixture[]): Buffer {
   }
 
   const directory = Buffer.concat(central);
+  const comment = Buffer.from(options.comment ?? "", "utf8");
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50, 0);
   eocd.writeUInt16LE(entries.length, 8);
   eocd.writeUInt16LE(entries.length, 10);
   eocd.writeUInt32LE(directory.length, 12);
   eocd.writeUInt32LE(offset, 16);
-  return Buffer.concat([...chunks, directory, eocd]);
+  eocd.writeUInt16LE(comment.length, 20);
+  return Buffer.concat([...chunks, directory, eocd, comment]);
 }

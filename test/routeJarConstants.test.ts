@@ -57,3 +57,11 @@ test("zip reader returns undefined for truncated archives", async () => {
   assert.equal(await listZipEntries(bufferSource(jar.subarray(0, jar.length - 30))), undefined);
   assert.equal(await listZipEntries(bufferSource(Buffer.alloc(4))), undefined);
 });
+
+test("zip reader falls back to the full tail when the archive carries a long comment", async () => {
+  const jar = buildJar([{ name: "a.txt", data: Buffer.from("hello") }], { comment: "x".repeat(20_000) });
+  const entries = await listZipEntries(bufferSource(jar));
+  assert.ok(entries?.has("a.txt"));
+  const data = await readZipEntryData(bufferSource(jar), entries!.get("a.txt")!);
+  assert.equal(data?.toString("utf8"), "hello");
+});
