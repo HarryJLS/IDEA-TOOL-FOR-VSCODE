@@ -10,7 +10,13 @@ import {
   RouteScanCancelled,
 } from "./routeIndex";
 import { parseFileRoutes } from "./routeParsers";
-import { resolveWorkspaceRoutes, RouteEntry } from "./routeSearch";
+import {
+  collectConstantReferences,
+  FileRouteAnalysis,
+  resolveWorkspaceRoutes,
+  RouteEntry,
+} from "./routeSearch";
+import { createRouteExternalConstantsProvider, resetRouteExternalConstants } from "./routeExternalConfig";
 
 export type RouteCopyFormat = "path" | "methodAndPath";
 
@@ -183,6 +189,9 @@ export function registerRouteCodeLens(context: vscode.ExtensionContext): void {
   let scanCts: vscode.CancellationTokenSource | undefined;
   let routesByFile = new Map<string, RouteEntry[]>();
   let singleFileCache = new Map<string, { version: number; rawCount: number; routes: RouteEntry[] }>();
+  /** 单文件快速路径下已解析到的 jar 常量（未尝试过为 undefined）。 */
+  let singleFileExternal = new Map<string, Record<string, string>>();
+  let externalPending = new Set<string>();
   let dirtyFiles = new Map<string, RouteFile>();
   let needsFullScan = false;
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
@@ -264,11 +273,13 @@ export function registerRouteCodeLens(context: vscode.ExtensionContext): void {
     );
     const openDocs = buildOpenDocsMap();
     const readFile = makeReader(openDocs);
+    // jar 依赖中的常量由外部提供者兜底，未启用时保持原有行为
+    const external = createRouteExternalConstantsProvider();
 
     const task = (async () => {
       try {
         const result = incremental
-          ? await index.refreshFiles(pending, readFile, current.token)
+          ? await index.refreshFiles(pending, readFile, current.token, external)
           : await index.scan(
               {
                 listFiles: async (limit, token) => {
@@ -298,6 +309,7 @@ export function registerRouteCodeLens(context: vscode.ExtensionContext): void {
               },
               current.token,
               maxFiles,
+              external,
             );
         if (current.token.isCancellationRequested) return;
         hasWorkspaceScan = true;
@@ -329,6 +341,7 @@ export function registerRouteCodeLens(context: vscode.ExtensionContext): void {
     const folder = vscode.workspace.getWorkspaceFolder(uri);
     if (!folder || isExcludedRelativePath(folder.uri.fsPath, uri.fsPath)) return;
     singleFileCache.delete(uri.fsPath);
+    singleFileExternal.delete(uri.fsPath);
     if (!hasWorkspaceScan && !scanningPromise) return;
     const known = index.hasFile(uri.fsPath);
     index.invalidate(uri.fsPath);
@@ -350,15 +363,27 @@ export function registerRouteCodeLens(context: vscode.ExtensionContext): void {
       }),
       vscode.workspace.onDidCloseTextDocument((doc) => {
         singleFileCache.delete(doc.uri.fsPath);
+        singleFileExternal.delete(doc.uri.fsPath);
       }),
       vscode.workspace.onDidChangeWorkspaceFolders(() => {
         hasWorkspaceScan = false;
         routesByFile.clear();
         singleFileCache.clear();
+        singleFileExternal.clear();
         index.clear();
+        // 工作区变化后 pom 依赖可能不同，重新读取声明的版本
+        resetRouteExternalConstants();
         lensesChanged.fire();
       }),
       vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration("starttool.routeSearch.jarConstants")) {
+          // jar 常量配置变化：清空扫描缓存并重新索引
+          resetRouteExternalConstants();
+          singleFileExternal.clear();
+          singleFileCache.clear();
+          scheduleRefresh(true);
+          return;
+        }
         if (
           e.affectsConfiguration("starttool.routeCodeLens") ||
           e.affectsConfiguration("starttool.routeSearch") ||
@@ -379,26 +404,63 @@ export function registerRouteCodeLens(context: vscode.ExtensionContext): void {
     );
   };
 
-  const resolveRoutesForDoc = (document: vscode.TextDocument): RouteEntry[] => {
+  /**
+   * 常量定义在 jar 依赖中时，单文件解析拿不到值：异步扫描本机仓库补齐后刷新 CodeLens。
+   * 每个文件只尝试一次，避免常量确实不存在时反复扫描仓库。
+   */
+  const scheduleExternalResolution = (fsPath: string, analysis: FileRouteAnalysis): void => {
+    if (singleFileExternal.has(fsPath) || externalPending.has(fsPath)) return;
+    const provider = createRouteExternalConstantsProvider();
+    if (!provider) return;
+    externalPending.add(fsPath);
+    void (async () => {
+      try {
+        // 只提交本文件尚未解析的常量引用，解析器内部带缓存
+        const resolved = await provider.resolve(collectConstantReferences([analysis]));
+        singleFileExternal.set(fsPath, resolved ?? {});
+      } catch {
+        singleFileExternal.set(fsPath, {});
+      } finally {
+        externalPending.delete(fsPath);
+        singleFileCache.delete(fsPath);
+        lensesChanged.fire();
+      }
+    })();
+  };
+
+  /** 单文件快速解析：先给出本文件结果，jar 常量与跨文件前缀随后异步补齐。 */
+  const resolveSingleFileRoutes = (document: vscode.TextDocument): RouteEntry[] => {
     const fsPath = document.uri.fsPath;
-    if (hasWorkspaceScan && !dirtyFiles.has(fsPath)) {
-      return routesByFile.get(fsPath) ?? [];
-    }
     let cached = singleFileCache.get(fsPath);
     if (!cached || cached.version !== document.version) {
       const text = document.getText();
       if (Buffer.byteLength(text, "utf8") > MAX_ROUTE_FILE_BYTES) return [];
       const analysis = parseFileRoutes(fsPath, text);
+      const externalConstants = singleFileExternal.get(fsPath);
       const resolved =
-        analysis.routes.length > 0 ? resolveWorkspaceRoutes([analysis]) : [];
+        analysis.routes.length > 0
+          ? resolveWorkspaceRoutes([analysis], externalConstants)
+          : [];
       cached = {
         version: document.version,
         rawCount: analysis.routes.length,
         routes: resolved,
       };
       singleFileCache.set(fsPath, cached);
+      if (resolved.some((route) => route.partial)) {
+        // 仍有占位符时尝试到 jar 依赖里找常量
+        scheduleExternalResolution(fsPath, analysis);
+      }
     }
     return cached.routes;
+  };
+
+  const resolveRoutesForDoc = (document: vscode.TextDocument): RouteEntry[] => {
+    const fsPath = document.uri.fsPath;
+    if (hasWorkspaceScan && !dirtyFiles.has(fsPath)) {
+      return routesByFile.get(fsPath) ?? [];
+    }
+    return resolveSingleFileRoutes(document);
   };
 
   context.subscriptions.push(
@@ -411,6 +473,7 @@ export function registerRouteCodeLens(context: vscode.ExtensionContext): void {
         index.clear();
         routesByFile.clear();
         singleFileCache.clear();
+        singleFileExternal.clear();
       },
     },
     vscode.commands.registerCommand(
@@ -511,26 +574,12 @@ export function registerRouteCodeLens(context: vscode.ExtensionContext): void {
           fileRoutes = routesByFile.get(fsPath) ?? [];
         } else {
           // Fast single-file parse so lenses appear immediately without blocking on full scan
-          let cached = singleFileCache.get(fsPath);
-          if (!cached || cached.version !== document.version) {
-            const text = document.getText();
-            if (Buffer.byteLength(text, "utf8") > MAX_ROUTE_FILE_BYTES) return [];
-            const analysis = parseFileRoutes(fsPath, text);
-            const resolved =
-              analysis.routes.length > 0 ? resolveWorkspaceRoutes([analysis]) : [];
-            cached = {
-              version: document.version,
-              rawCount: analysis.routes.length,
-              routes: resolved,
-            };
-            singleFileCache.set(fsPath, cached);
-          }
-          fileRoutes = cached.routes;
+          fileRoutes = resolveSingleFileRoutes(document);
 
           // Trigger a lazy workspace scan ONLY when an open file actually contains route declarations,
           // so cross-file prefixes (context-path, Go groups, FastAPI include_router, Express mounts, etc.) resolve accurately.
           if (
-            cached.rawCount > 0 &&
+            (singleFileCache.get(fsPath)?.rawCount ?? 0) > 0 &&
             !hasWorkspaceScan &&
             !scanningPromise &&
             vscode.workspace.isTrusted &&

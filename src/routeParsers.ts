@@ -422,10 +422,17 @@ function parseJvmRoutes(
   const classPrefixes: ClassPrefixInfo[] = [];
   const packageName = /\bpackage\s+([A-Za-z_][\w.]*)/.exec(clean)?.[1];
   const constantAliases: Record<string, string> = {};
-  const importRe = /^\s*import\s+(?:static\s+)?([A-Za-z_][\w.]*)(?:\s+as\s+([A-Za-z_]\w*))?\s*;?\s*$/gm;
+  const importRe =
+    /^\s*import\s+(static\s+)?([A-Za-z_][\w.]*(?:\.\*)?)(?:\s+as\s+([A-Za-z_]\w*))?\s*;?\s*$/gm;
   let imported: RegExpExecArray | null;
   while ((imported = importRe.exec(clean)) !== null) {
-    constantAliases[imported[2] ?? imported[1].split(".").pop()!] = imported[1];
+    const target = imported[2];
+    if (target.endsWith(".*")) {
+      // `import static Foo.*` 导入的是静态成员，别名记为 `*`；普通包通配导入不提供常量别名
+      if (imported[1]) constantAliases["*"] = target;
+      continue;
+    }
+    constantAliases[imported[3] ?? target.split(".").pop()!] = target;
   }
 
   // Pass 1: collect string constants in this file (qualified and unqualified)
@@ -678,6 +685,7 @@ function parseJvmRoutes(
     mounts: [],
     classPrefixes,
     constantAliases,
+    packageName,
   };
 }
 

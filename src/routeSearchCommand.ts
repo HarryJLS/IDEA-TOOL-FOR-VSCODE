@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import path from "node:path";
 import { combineRouteExcludes, RouteFile, RouteIndex, RouteIndexResult, ROUTE_EXCLUDE_GLOBS, ROUTE_EXCLUDED_DIRECTORIES, ROUTE_FILE_GLOB, RouteScanCancelled } from "./routeIndex";
 import { matchRoutes, RouteEntry } from "./routeSearch";
+import { createRouteExternalConstantsProvider, resetRouteExternalConstants } from "./routeExternalConfig";
 
 interface RouteItem extends vscode.QuickPickItem {
   route?: RouteEntry;
@@ -140,8 +141,10 @@ export function registerRouteSearch(context: vscode.ExtensionContext): void {
         cachedMaxResults = Math.max(1, config.get<number>("maxResults", 200));
         const openDocs = buildOpenDocsMap();
         const readFile = readFileWithOpenDocs(openDocs);
+        // jar 依赖中的常量由外部提供者兜底，未启用时保持原有行为
+        const external = createRouteExternalConstantsProvider();
         const next = incremental
-          ? await index.refreshFiles(pendingChanges, readFile, current.token)
+          ? await index.refreshFiles(pendingChanges, readFile, current.token, external)
           : await index.scan({
             listFiles: async (limit) => {
               const files = [];
@@ -161,7 +164,7 @@ export function registerRouteSearch(context: vscode.ExtensionContext): void {
               return files;
             },
             readFile,
-          }, current.token, Math.max(1, config.get<number>("maxFiles", 20000)));
+          }, current.token, Math.max(1, config.get<number>("maxFiles", 20000)), external);
         if (closed || current.token.isCancellationRequested) return;
         result = next;
         render();
@@ -199,7 +202,12 @@ export function registerRouteSearch(context: vscode.ExtensionContext): void {
     };
     subscriptions.push(
       picker.onDidChangeValue(render),
-      picker.onDidTriggerButton(() => { if (timer) clearTimeout(timer); void scan(true); }),
+      picker.onDidTriggerButton(() => {
+        // 手动重新索引：同时丢弃 jar 常量缓存，确保拿到最新的依赖版本
+        if (timer) clearTimeout(timer);
+        resetRouteExternalConstants();
+        void scan(true);
+      }),
       picker.onDidTriggerItemButton(({ item }) => {
         const route = item.route;
         if (!route) return;
@@ -240,8 +248,16 @@ export function registerRouteSearch(context: vscode.ExtensionContext): void {
       vscode.workspace.onDidChangeTextDocument((event) => {
         if (event.contentChanges.length && /\.(?:java|kt|go|rs|py|[cm]?[jt]sx?|ya?ml|properties)$/i.test(event.document.fileName)) sourceChanged(event.document.uri);
       }),
-      vscode.workspace.onDidChangeWorkspaceFolders(() => scheduleScan(true)),
+      vscode.workspace.onDidChangeWorkspaceFolders(() => {
+        // 工作区变化后 pom 依赖可能不同，重新读取声明的版本
+        resetRouteExternalConstants();
+        scheduleScan(true);
+      }),
       vscode.workspace.onDidChangeConfiguration((event) => {
+        if (event.affectsConfiguration("starttool.routeSearch.jarConstants")) {
+          // jar 常量配置变化：清空扫描缓存后重新索引
+          resetRouteExternalConstants();
+        }
         if (["starttool.routeSearch", "search.exclude", "files.exclude"].some((key) => event.affectsConfiguration(key))) scheduleScan(true);
       }),
     );

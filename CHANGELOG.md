@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.23
+
+### 修正
+
+- **修复常量定义在 jar 依赖中时，路由检索与「快捷复制接口路由」CodeLens 仍以 `{常量名}` 占位、无法得到真实路径的问题**（例如 `@RequestMapping(value = Constants.ServiceMappingPath.SALE_ACTIVITY_CONFIG_SERVICE + "/queryCampaignById", method = RequestMethod.GET)`）：
+  - 新增 jar 常量解析：按导入别名 / 全限定名 / 同包定位常量类，按需扫描本机 Maven 本地仓库（`~/.m2/settings.xml` 的 `localRepository`，回退 `~/.m2/repository`）与 Gradle 缓存，直接读取 jar 内 `.class` 常量池中 javac 内联后的 `static final String` 值
+  - 版本选择：`pom.xml`（含 `<properties>` 插值）声明的依赖版本优先，其次取仓库中最高版本；同名常量取值冲突时整体放弃解析，避免拼出错误路由
+  - 扫描按仓库优先级进行并在命中后提前结束，结果缓存 10 分钟；并发解析共享同一次扫描，未找到的结果不会在扫描未完成时被缓存
+  - 仍然无法解析时保持原有 `{常量名}` 占位与 `$(warning)` 提示；新增 `starttool.routeSearch.jarConstants.enabled`（默认 `true`）与 `starttool.routeSearch.jarConstants.repositories` 配置项
+  - 补充 `import static Foo.*` 通配静态导入的常量别名识别
+
 ## 1.0.22
 
 ### 修正

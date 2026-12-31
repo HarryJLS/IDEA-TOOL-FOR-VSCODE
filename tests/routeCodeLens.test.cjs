@@ -1,5 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { loadSource } = require('./helpers.cjs');
 
 function makeEvent() {
@@ -280,4 +283,54 @@ test('route CodeLens supports methodAndPath format, QuickPick for 3+ paths on on
   await env.commands.get('starttool.copyRoute')(groups[0]);
   assert.equal(env.quickPick().length, 3);
   assert.equal(env.copied(), 'POST /api/b');
+});
+
+test('route CodeLens resolves constants that only exist in a jar dependency', async () => {
+  const fixtures = loadSource('test/routeJarFixtures.ts');
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'route-lens-'));
+  try {
+    const className = 'com/zhongan/demo/brain/constants/Constants$ServiceMappingPath';
+    const dir = path.join(repo, 'com', 'zhongan', 'demo-share', '1.0.110');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'demo-share-1.0.110.jar'),
+      fixtures.buildJar([
+        {
+          name: `${className}.class`,
+          data: fixtures.buildClassFile(className, [
+            ['SALE_ACTIVITY_CONFIG_SERVICE', '/api/v1/saleActivityConfigService'],
+          ]),
+          deflate: true,
+        },
+      ]),
+    );
+
+    const controller = `package com.zhongan.demo.controller;
+import com.zhongan.demo.brain.constants.Constants;
+public class SaleActivityController {
+    @RequestMapping(value = Constants.ServiceMappingPath.SALE_ACTIVITY_CONFIG_SERVICE + "/queryCampaignById", method = RequestMethod.GET)
+    public String queryCampaignById() { return ""; }
+}`;
+    const env = setupEnv(
+      [['/project/src/SaleActivityController.java', controller]],
+      { 'starttool.routeSearch.jarConstants.repositories': [repo] },
+    );
+    const doc = env.makeDoc('/project/src/SaleActivityController.java', controller);
+
+    // 首次渲染同步返回占位符，jar 常量随后异步补齐
+    const initial = env.provider().provideCodeLenses(doc);
+    assert.equal(initial.length, 1);
+
+    let lenses = initial;
+    for (let i = 0; i < 100 && !lenses[0].command.title.includes('saleActivityConfigService'); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      lenses = env.provider().provideCodeLenses(doc);
+    }
+    assert.equal(lenses[0].command.title, '$(copy) GET /api/v1/saleActivityConfigService/queryCampaignById');
+
+    await env.commands.get('starttool.copyRoute')(...lenses[0].command.arguments);
+    assert.equal(env.copied(), '/api/v1/saleActivityConfigService/queryCampaignById');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
 });

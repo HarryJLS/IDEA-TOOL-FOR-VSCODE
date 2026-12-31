@@ -103,3 +103,92 @@ test("cancelled scans cannot publish partial data or poison the cache", async ()
   }, { isCancellationRequested: false });
   assert.equal(result.routes[0].path, "/fresh");
 });
+
+test("index fills constants that only exist outside the workspace", async () => {
+  const controller = `package app;
+import com.zhongan.share.Constants;
+public class SaleController {
+  @RequestMapping(value = Constants.ServiceMappingPath.SALE + "/query", method = RequestMethod.GET)
+  public void query() {}
+}`;
+  const data = new Map([["/app/SaleController.java", controller]]);
+  const seen: string[][] = [];
+  const provider = {
+    resolve: async (requests: readonly { ref: string }[]) => {
+      seen.push(requests.map((request) => request.ref));
+      return { "Constants.ServiceMappingPath.SALE": "/api/sale" };
+    },
+  };
+
+  const result = await new RouteIndex().scan(
+    {
+      listFiles: async () => [...data.keys()].map((file) => ({ file, root: "/app" })),
+      readFile: async (file) => ({ version: "1", text: data.get(file)! }),
+    },
+    { isCancellationRequested: false },
+    20000,
+    provider,
+  );
+
+  assert.deepEqual(seen, [["Constants.ServiceMappingPath.SALE"]]);
+  assert.deepEqual(result.routes.map((route) => `${route.method} ${route.fullPath}`), ["GET /api/sale/query"]);
+  assert.equal(result.routes[0].partial, undefined);
+});
+
+test("index keeps placeholders when no external provider can resolve the constant", async () => {
+  const controller = `package app;
+import com.zhongan.share.Constants;
+public class SaleController {
+  @GetMapping(Constants.ServiceMappingPath.SALE + "/query")
+  public void query() {}
+}`;
+  const data = new Map([["/app/SaleController.java", controller]]);
+  const result = await new RouteIndex().scan(
+    {
+      listFiles: async () => [...data.keys()].map((file) => ({ file, root: "/app" })),
+      readFile: async (file) => ({ version: "1", text: data.get(file)! }),
+    },
+    { isCancellationRequested: false },
+    20000,
+    { resolve: async () => ({}) },
+  );
+  assert.equal(result.routes[0].fullPath, "/{SALE}/query");
+  assert.equal(result.routes[0].partial, true);
+});
+
+test("incremental refresh re-resolves external constants for changed files", async () => {
+  const index = new RouteIndex();
+  const token = { isCancellationRequested: false };
+  const controller = (constant: string) => `package app;
+import com.zhongan.share.Constants;
+public class SaleController {
+  @GetMapping(Constants.ServiceMappingPath.${constant} + "/query")
+  public void query() {}
+}`;
+  const files = new Map([["/app/SaleController.java", controller("SALE")]]);
+  const provider = {
+    resolve: async (requests: readonly { ref: string }[]) =>
+      Object.fromEntries(
+        requests
+          .filter((request) => request.ref.endsWith(".SALE"))
+          .map((request) => [request.ref, "/api/sale"]),
+      ),
+  };
+  const source: RouteIndexSource = {
+    listFiles: async () => [...files.keys()].map((file) => ({ file, root: "/app" })),
+    readFile: async (file) => ({ version: "1", text: files.get(file)! }),
+  };
+
+  const initial = await index.scan(source, token, 20000, provider);
+  assert.equal(initial.routes[0].fullPath, "/api/sale/query");
+
+  files.set("/app/SaleController.java", controller("OTHER"));
+  const refreshed = await index.refreshFiles(
+    [{ file: "/app/SaleController.java", root: "/app" }],
+    source.readFile,
+    token,
+    provider,
+  );
+  // 新引用无法解析时退回占位符，之前的常量不会残留
+  assert.equal(refreshed.routes[0].fullPath, "/{OTHER}/query");
+});

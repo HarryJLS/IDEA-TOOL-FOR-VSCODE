@@ -1,5 +1,11 @@
 import { parseFileRoutes } from "./routeParsers";
-import { FileRouteAnalysis, resolveWorkspaceRoutes, RouteEntry } from "./routeSearch";
+import {
+  collectConstantReferences,
+  ConstantReferenceRequest,
+  FileRouteAnalysis,
+  resolveWorkspaceRoutes,
+  RouteEntry,
+} from "./routeSearch";
 
 export const ROUTE_FILE_GLOB = "**/*.{java,kt,go,rs,py,ts,tsx,js,jsx,mts,cts,mjs,cjs,yml,yaml,properties}";
 export const ROUTE_EXCLUDED_DIRECTORIES = new Set([".git", ".idea", "node_modules", "vendor", "target", "dist", "build", "out", ".venv", "venv", "__pycache__", ".next", ".nuxt", "coverage"]);
@@ -41,6 +47,11 @@ export interface RouteIndexSource {
   readFile(file: string, cachedVersion?: string): Promise<{ version: string; text?: string }>;
 }
 
+/** 工作区之外（jar 依赖）的常量提供者，由扩展宿主层按本机仓库实现。 */
+export interface ExternalConstantsProvider {
+  resolve(requests: readonly ConstantReferenceRequest[]): Promise<Record<string, string>>;
+}
+
 export interface RouteIndexResult {
   routes: RouteEntry[];
   fileCount: number;
@@ -57,12 +68,13 @@ export class RouteScanCancelled extends Error {}
 function upgradePartialRoutes(
   routes: readonly RouteEntry[],
   analyses: readonly FileRouteAnalysis[],
+  externalConstants?: Readonly<Record<string, string>>,
 ): RouteEntry[] {
   if (!routes.some((route) => route.partial)) return [...routes];
   const identity = (route: RouteEntry) =>
     `${route.file}|${route.line}|${route.method}|${route.handler ?? ""}`;
   const resolved = new Map<string, RouteEntry[]>();
-  for (const route of resolveWorkspaceRoutes(analyses)) {
+  for (const route of resolveWorkspaceRoutes(analyses, externalConstants)) {
     if (route.partial) continue;
     const list = resolved.get(identity(route));
     if (list) list.push(route);
@@ -78,14 +90,43 @@ function upgradePartialRoutes(
 export class RouteIndex {
   private cache = new Map<string, { version: string; root: string; analysis: FileRouteAnalysis }>();
   private rootRoutes = new Map<string, RouteEntry[]>();
+  private externalConstants: Record<string, string> = {};
   private lastLimited = false;
   private lastSkippedCount = 0;
 
   clear(): void {
     this.cache.clear();
     this.rootRoutes.clear();
+    this.externalConstants = {};
     this.lastLimited = false;
     this.lastSkippedCount = 0;
+  }
+
+  /**
+   * 用可选的外部提供者补齐 jar 依赖中的常量；没有未解析引用时不做任何 IO。
+   */
+  private async resolveExternalConstants(
+    analyses: readonly FileRouteAnalysis[],
+    external: ExternalConstantsProvider | undefined,
+    token: RouteScanToken,
+  ): Promise<Record<string, string>> {
+    if (!external) return this.externalConstants;
+    const requests = collectConstantReferences(analyses);
+    if (!requests.length) {
+      this.externalConstants = {};
+      return this.externalConstants;
+    }
+    if (token.isCancellationRequested) throw new RouteScanCancelled();
+    let resolved: Record<string, string> = {};
+    try {
+      resolved = (await external.resolve(requests)) ?? {};
+    } catch {
+      // jar 扫描失败（仓库不可读、磁盘异常等）不应影响工作区内的路由索引
+      resolved = {};
+    }
+    if (token.isCancellationRequested) throw new RouteScanCancelled();
+    this.externalConstants = resolved;
+    return this.externalConstants;
   }
 
   invalidate(file: string): void {
@@ -101,6 +142,7 @@ export class RouteIndex {
     changes: readonly RouteFile[],
     readFile: RouteIndexSource["readFile"],
     token: RouteScanToken,
+    external?: ExternalConstantsProvider,
   ): Promise<RouteIndexResult> {
     const checkCancelled = () => {
       if (token.isCancellationRequested) throw new RouteScanCancelled();
@@ -127,19 +169,23 @@ export class RouteIndex {
       if (entry) this.cache.set(file, entry);
       else this.cache.delete(file);
     }
+    const allAnalyses = [...this.cache.values()].map((entry) => entry.analysis);
+    // 增量刷新后重新补齐外部常量，新增的引用可能指向 jar 依赖里的常量
+    const externalConstants = await this.resolveExternalConstants(allAnalyses, external, token);
     for (const root of affectedRoots) {
       checkCancelled();
       const analyses: FileRouteAnalysis[] = [];
       for (const entry of this.cache.values()) {
         if (entry.root === root) analyses.push(entry.analysis);
       }
-      if (analyses.length) this.rootRoutes.set(root, resolveWorkspaceRoutes(analyses));
+      if (analyses.length) this.rootRoutes.set(root, resolveWorkspaceRoutes(analyses, externalConstants));
       else this.rootRoutes.delete(root);
     }
     checkCancelled();
     const routes = upgradePartialRoutes(
       [...this.rootRoutes.values()].flat(),
-      [...this.cache.values()].map((entry) => entry.analysis),
+      allAnalyses,
+      externalConstants,
     );
     return {
       routes,
@@ -149,7 +195,12 @@ export class RouteIndex {
     };
   }
 
-  async scan(source: RouteIndexSource, token: RouteScanToken, maxFiles = 20000): Promise<RouteIndexResult> {
+  async scan(
+    source: RouteIndexSource,
+    token: RouteScanToken,
+    maxFiles = 20000,
+    external?: ExternalConstantsProvider,
+  ): Promise<RouteIndexResult> {
     const checkCancelled = () => {
       if (token.isCancellationRequested) throw new RouteScanCancelled();
     };
@@ -200,19 +251,19 @@ export class RouteIndex {
       if (!group) { group = []; groups.set(root, group); }
       group.push(entry.analysis);
     }
+    const allAnalyses = [...nextCache.values()].map((entry) => entry.analysis);
+    // 工作区内无法解析的常量交给外部提供者（jar 依赖）兜底
+    const externalConstants = await this.resolveExternalConstants(allAnalyses, external, token);
     const nextRootRoutes = new Map<string, RouteEntry[]>();
     const routes: RouteEntry[] = [];
     for (const [root, group] of groups) {
       checkCancelled();
-      const resolved = resolveWorkspaceRoutes(group);
+      const resolved = resolveWorkspaceRoutes(group, externalConstants);
       nextRootRoutes.set(root, resolved);
       routes.push(...resolved);
     }
     checkCancelled();
-    const upgradedRoutes = upgradePartialRoutes(
-      routes,
-      [...nextCache.values()].map((entry) => entry.analysis),
-    );
+    const upgradedRoutes = upgradePartialRoutes(routes, allAnalyses, externalConstants);
     checkCancelled();
     this.cache = nextCache;
     this.rootRoutes = nextRootRoutes;

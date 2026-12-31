@@ -357,3 +357,45 @@ test("route search ranks exact literals ahead of parameters, filters methods and
   assert.equal(joinRoutePaths("/api//", "/", "/users/"), "/api/users");
   assert.equal(parseRouteQuery("get localhost:8080/api/users?x=1").query, "/api/users");
 });
+
+test("static wildcard imports become constant aliases for external resolution", () => {
+  const analysis = parseFileRoutes(
+    "/project/Controller.java",
+    `package p;
+import static com.foo.Paths.*;
+public class Controller {
+  @GetMapping(PREFIX + "/users")
+  public void users() {}
+}`,
+  );
+  assert.equal(analysis.constantAliases?.["*"], "com.foo.Paths.*");
+  const routes = resolveWorkspaceRoutes([analysis], { PREFIX: "/api" });
+  assert.deepEqual(routes.map((route) => route.fullPath), ["/api/users"]);
+  assert.equal(routes[0].partial, undefined);
+});
+
+test("external constants resolve nested class references without shadowing workspace constants", () => {
+  const files = {
+    "Constants.java": `package share;
+public class Constants {
+  public class ServiceMappingPath { public static final String SALE = "/workspace/sale"; }
+}`,
+    "SaleController.java": `package app;
+import share.Constants;
+public class SaleController {
+  @RequestMapping(value = Constants.ServiceMappingPath.SALE + "/queryCampaignById", method = RequestMethod.GET)
+  public void queryCampaignById() {}
+}`,
+  };
+  const analyses = Object.entries(files).map(([file, text]) => parseFileRoutes(`/project/${file}`, text));
+  const external = { "Constants.ServiceMappingPath.SALE": "/jar/sale" };
+
+  // 工作区内已有定义时，外部常量只作为兜底
+  const workspaceRoutes = resolveWorkspaceRoutes(analyses, external);
+  assert.deepEqual(workspaceRoutes.map((route) => route.fullPath), ["/workspace/sale/queryCampaignById"]);
+
+  // 工作区内没有定义时使用外部常量
+  const jarOnly = resolveWorkspaceRoutes(analyses.slice(1), external);
+  assert.deepEqual(jarOnly.map((route) => route.fullPath), ["/jar/sale/queryCampaignById"]);
+  assert.equal(jarOnly[0].partial, undefined);
+});

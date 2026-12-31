@@ -126,6 +126,8 @@ export interface FileRouteAnalysis {
   /** Imported JVM class or static-member aliases, used to disambiguate constants and inheritance. */
   constantAliases?: Record<string, string>;
   exportAliases?: Record<string, string>;
+  /** JVM 源文件声明的包名，用于定位同包内未导入的常量类。 */
+  packageName?: string;
 }
 
 export interface ParsedRouteQuery {
@@ -290,6 +292,80 @@ function lookupConstant(
 
 /** 标识符链（常量引用），例如 `Constants.ServiceMappingPath.SALE_ACTIVITY_CONFIG_SERVICE`。 */
 const CONSTANT_REFERENCE_RE = /^[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*$/;
+
+/** 工作区内无法解析、需要到 jar 依赖里查找的常量引用。 */
+export interface ConstantReferenceRequest {
+  /** 原始引用，例如 `Constants.ServiceMappingPath.SALE_ACTIVITY_CONFIG_SERVICE`。 */
+  ref: string;
+  /** 引用所在文件的导入别名（简单名 -> 全限定名）。 */
+  aliases?: Record<string, string>;
+  /** 引用所在文件的包名。 */
+  packageName?: string;
+}
+
+/**
+ * 提取路径表达式中的常量引用（标识符链），跳过字符串字面量与动态片段。
+ * 用于判断哪些引用需要到工作区之外（jar 依赖）继续解析。
+ */
+export function extractExpressionConstantReferences(expr: string): string[] {
+  const trimmed = expr.trim();
+  if (!trimmed) return [];
+  const refs: string[] = [];
+  const push = (raw: string): void => {
+    const token = normalizeConstantKey(raw);
+    if (!token || !CONSTANT_REFERENCE_RE.test(token)) return;
+    if (!refs.includes(token)) refs.push(token);
+  };
+
+  const template = /^`([\s\S]*)`$/.exec(trimmed);
+  const fstring = /^[fF](["'])([\s\S]*)\1$/.exec(trimmed);
+  if (template || fstring) {
+    const body = template ? template[1] : fstring![2];
+    const re = template ? /\$\{([^}]+)\}/g : /\{([^}]+)\}/g;
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(body)) !== null) push(match[1]);
+    return refs;
+  }
+
+  for (const rawPart of splitTopLevelPlus(trimmed)) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    // 字符串字面量已经是不需要解析的常量片段
+    if (unquoteStringLiteral(part) !== undefined) continue;
+    push(part);
+  }
+  return refs;
+}
+
+/** 汇总所有文件中尚未解析的常量引用（路由路径、类前缀、挂载前缀）。 */
+export function collectConstantReferences(
+  analyses: Iterable<FileRouteAnalysis>,
+): ConstantReferenceRequest[] {
+  const byRef = new Map<string, ConstantReferenceRequest>();
+  const add = (expr: string | undefined, analysis: FileRouteAnalysis): void => {
+    if (!expr) return;
+    for (const ref of extractExpressionConstantReferences(expr)) {
+      if (byRef.has(ref)) continue;
+      byRef.set(ref, {
+        ref,
+        aliases: analysis.constantAliases ?? {},
+        packageName: analysis.packageName,
+      });
+    }
+  };
+  for (const analysis of analyses) {
+    for (const raw of analysis.routes) {
+      for (const expr of raw.unresolvedParts ?? []) add(expr, analysis);
+    }
+    for (const info of analysis.classPrefixes ?? []) {
+      for (const expr of info.rawPrefixExprs ?? []) add(expr, analysis);
+    }
+    for (const mount of analysis.mounts) {
+      for (const expr of mount.unresolvedPrefixParts ?? []) add(expr, analysis);
+    }
+  }
+  return [...byRef.values()];
+}
 
 export interface DetailedStringExpression {
   /** 拼接结果；无法解析的常量引用保留为 `{常量名}` 占位符。 */
@@ -542,6 +618,7 @@ function extractYamlContextPath(text: string): string | undefined {
  */
 export function resolveWorkspaceRoutes(
   analyses: Iterable<FileRouteAnalysis>,
+  externalConstants?: Readonly<Record<string, string>>,
 ): RouteEntry[] {
   const all = Array.from(analyses);
   const byFile = new Map<string, FileRouteAnalysis>();
@@ -593,6 +670,16 @@ export function resolveWorkspaceRoutes(
     if (uniform && firstValue !== undefined) globalConstants[key] = firstValue;
     else ambiguousConstants.set(key, candidates);
   }
+  const resolveExternal = (key: string): string | undefined => {
+    if (!externalConstants) return undefined;
+    const normalized = normalizeConstantKey(key);
+    for (const candidate of [normalized, ...dotSuffixes(normalized)]) {
+      if (Object.prototype.hasOwnProperty.call(externalConstants, candidate)) {
+        return externalConstants[candidate];
+      }
+    }
+    return undefined;
+  };
   const constantLookupCache = new Map<string, (key: string) => string | undefined>();
   const getConstants = (analysis: FileRouteAnalysis): ((key: string) => string | undefined) => {
     const cached = constantLookupCache.get(analysis.file);
@@ -642,6 +729,8 @@ export function resolveWorkspaceRoutes(
         }
       }
       if (value === undefined) value = resolveBase(key);
+      // 工作区外的常量（jar 依赖）作为最后兜底，不能覆盖工作区内的定义
+      if (value === undefined) value = resolveExternal(key);
       resolved.set(key, value);
       return value;
     };

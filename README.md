@@ -55,7 +55,8 @@
   - 可通过 `starttool.routeCodeLens.copyFormat` 切换仅复制路径（`path`，默认，便于直接粘贴至 Apifox / Postman / 前端代码）或同时复制方法与路径（`methodAndPath`），也支持通过命令面板执行 **IDEA: 复制接口路由（Copy Route）**。
   - 非路由文件直接跳过，不触发全仓扫描；路由文件优先秒出单文件结果再异步补齐跨文件前缀。
   - 支持常量拼接声明的路由，例如 `@RequestMapping(value = Constants.ServiceMappingPath.SALE_ACTIVITY_CONFIG_SERVICE + "/queryPlanCode", method = RequestMethod.POST)`：常量定义在工作区内（含嵌套类、互相引用的常量、跨 workspace root 的 share 模块）时自动解析为完整路径。
-  - 常量定义在工作区之外（如 jar 依赖）时不再丢弃该路由，而是以 `{常量名}` 占位展示（`$(warning)` 图标 + 悬浮提示未解析的常量），复制后需手动替换占位符。
+  - **常量定义在 jar 依赖中时自动解析**：根据导入（或全限定名 / 同包）定位常量类，按需扫描本机 Maven 本地仓库（读取 `~/.m2/settings.xml` 的 `localRepository`，回退 `~/.m2/repository`）与 Gradle 缓存，直接从 jar 内 `.class` 的常量池读取 javac 内联后的 `static final String` 值；`pom.xml` 声明的依赖版本优先，否则取仓库中最高版本。结果缓存 10 分钟，只有真的出现未解析常量时才会扫描一次仓库。
+  - 无法解析时（如常量类既不在工作区也找不到 jar）不再丢弃该路由，而是以 `{常量名}` 占位展示（`$(warning)` 图标 + 悬浮提示未解析的常量），复制后需手动替换占位符；可用 `starttool.routeSearch.jarConstants.enabled` 关闭 jar 扫描，或用 `starttool.routeSearch.jarConstants.repositories` 追加仓库目录 / 单个 jar。
 - **全局接口路由检索**：按 `⌥⌘⇧F`（Windows / Linux `Ctrl+Alt+Shift+F`），或执行 **IDEA: 检索接口路由（Search Routes）**，打开路由检索窗口。`⌘⇧F` / `Ctrl+Shift+F` 继续使用 VS Code 原来的字符串搜索。
 - 将分散声明的前缀与方法路径组合后搜索，例如 Spring 的 `@RequestMapping("/api/users")` + `@GetMapping("/{id}")` 可用 `/api/users/42` 找到；支持直接粘贴 `GET https://localhost:8080/api/users/42?name=test`，自动去除主机、查询参数与片段。
 - 支持请求方法、路由片段、控制器 / 处理函数名检索；显示完整路径、请求方法、框架和源文件位置，按回车跳到路由声明行，结果右侧按钮可复制请求方法与完整路由。
@@ -126,6 +127,8 @@
 | `starttool.toolchainPaths` | `{}` | 全局自定义工具链路径 |
 | `starttool.routeSearch.maxFiles` | `20000` | 路由检索最多索引的文件数 |
 | `starttool.routeSearch.maxResults` | `200` | 路由检索最多显示的结果数 |
+| `starttool.routeSearch.jarConstants.enabled` | `true` | 常量定义在 jar 依赖中时，自动扫描本机 Maven / Gradle 仓库解析常量值 |
+| `starttool.routeSearch.jarConstants.repositories` | `[]` | 额外的 jar 仓库根目录或单个 jar 文件（默认自动发现 Maven 本地仓库与 Gradle 缓存） |
 | `gitJetLog.pageSize` | `200` | Git Log 每次加载提交数 |
 | `gitJetLog.autoRefresh` | `true` | refs 变化自动刷新（页面可见时） |
 | `gitJetLog.openInPanel` | `true` | 在底部面板的「Git Log」标签页中展示 Git Log |
